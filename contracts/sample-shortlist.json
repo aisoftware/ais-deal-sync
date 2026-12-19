@@ -1,0 +1,50 @@
+{
+  "schema": "ais.dealdesk.shortlist/v1",
+  "runKey": "sample-2026-12-21-wave1",
+  "generatedAt": "2026-12-21T11:45:00Z",
+  "source": "AIS-PRMPT-002 deal-finder (SAMPLE: fictional parcels)",
+  "scope": { "counties": ["Escambia"] },
+  "complete": true,
+  "deals": [
+    {
+      "countyCode": 27, "parcelId": "SAMPLE-0001", "county": "Escambia", "wave": 1,
+      "address": "100 Sample Heron Ln", "city": "Pensacola", "zip": "32503",
+      "ownerName": "Sample Owner A", "mailingState": "GA", "homestead": false,
+      "yearBuilt": 1968, "livingSqft": 1420, "justValue": 168000, "floodZone": "X",
+      "lat": 30.4581, "lng": -87.2129,
+      "outline": [[-87.21302, 30.45801], [-87.21278, 30.45801], [-87.21278, 30.45819], [-87.21302, 30.45819], [-87.21302, 30.45801]],
+      "stackScore": 63, "confidence": 0.78, "foreclosureStage": "none",
+      "delinquentAmount": 4120, "certificateAgeYears": 2, "probate": false, "codeCases": 1,
+      "arv": 312000, "compCount": 5, "compMethod": "BRIDGE",
+      "repairTier": "heavy", "repairs": 92300, "encumbrances": 5320, "holdingCosts": 24960, "insuranceCarry": 0,
+      "mao": 95820, "contractPrice": 80000, "wholesaleFee": 15820, "exit": "wholesale",
+      "complianceFlags": [],
+      "signals": [
+        { "type": "tax_delinquent", "source": "Escambia Tax Collector delinquent list", "sourceDate": "2026-05-15", "detail": "$4,120 delinquent; certificate age 2 yrs (tax-deed eligible)", "weight": 25 },
+        { "type": "code_case", "source": "Escambia County Environmental Enforcement", "sourceDate": "2026-10-02", "detail": "1 open code case (overgrowth, unsafe structure)", "weight": 15 },
+        { "type": "absentee", "source": "FL DOR NAL mailing vs. situs", "sourceDate": "2026-07-01", "detail": "Mailing address in GA", "weight": 10 },
+        { "type": "long_tenure", "source": "FL DOR SDF last sale", "sourceDate": "2026-07-01", "detail": "No recorded sale since 2004", "weight": 8 },
+        { "type": "no_homestead", "source": "FL DOR NAL exemptions", "sourceDate": "2026-07-01", "detail": "No homestead exemption", "weight": 5 }
+      ]
+    },
+    {
+      "countyCode": 27, "parcelId": "SAMPLE-0002", "county": "Escambia", "wave": 1,
+      "address": "200 Sample Cypress Ct", "city": "Pensacola", "zip": "32514",
+      "ownerName": "Sample Owner B", "mailingState": "FL", "homestead": true,
+      "yearBuilt": 1984, "livingSqft": 1650, "justValue": 201000, "floodZone": "X",
+      "lat": 30.5241, "lng": -87.2177,
+      "stackScore": 58, "confidence": 0.66, "foreclosureStage": "judgment",
+      "delinquentAmount": 0, "certificateAgeYears": 0, "probate": false, "codeCases": 0,
+      "arv": 289000, "compCount": 4, "compMethod": "SDF",
+      "repairTier": "moderate", "repairs": 66000, "encumbrances": 0, "holdingCosts": 23120, "insuranceCarry": 0,
+      "mao": 113180, "contractPrice": 98000, "wholesaleFee": 15180, "exit": "wholesale",
+      "complianceFlags": [],
+      "signals": [
+        { "type": "lis_pendens", "source": "Escambia Clerk Official Records", "sourceDate": "2026-04-10", "detail": "Lis pendens recorded", "weight": 20 },
+        { "type": "foreclosure_judgment", "source": "Escambia Clerk Official Records", "sourceDate": "2026-11-03", "detail": "Final judgment entered", "weight": 28 },
+        { "type": "long_tenure", "source": "FL DOR SDF last sale", "sourceDate": "2026-07-01", "detail": "No recorded sale since 2008", "weight": 8 }
+      ]
+    }
+  ],
+  "resolved": []
+}

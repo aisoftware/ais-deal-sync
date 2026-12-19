@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dealdesk.thinkai.com/contracts/shortlist.v1.schema.json",
+  "title": "AIS DealDesk shortlist v1",
+  "type": "object",
+  "required": ["schema", "runKey", "generatedAt", "source", "scope", "complete", "deals"],
+  "properties": {
+    "schema": { "const": "ais.dealdesk.shortlist/v1" },
+    "runKey": { "type": "string", "minLength": 3, "maxLength": 80 },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "source": { "type": "string" },
+    "scope": {
+      "type": "object",
+      "required": ["counties"],
+      "properties": { "counties": { "type": "array", "items": { "type": "string" }, "minItems": 1 } }
+    },
+    "complete": { "type": "boolean" },
+    "deals": { "type": "array", "items": { "$ref": "#/$defs/deal" } },
+    "resolved": { "type": "array", "items": { "$ref": "#/$defs/resolution" } }
+  },
+  "$defs": {
+    "resolution": {
+      "type": "object",
+      "required": ["countyCode", "parcelId", "reason"],
+      "properties": {
+        "countyCode": { "type": "integer", "minimum": 1, "maximum": 67 },
+        "parcelId": { "type": "string" },
+        "reason": { "type": "string" }
+      }
+    },
+    "signal": {
+      "type": "object",
+      "required": ["type", "source", "sourceDate", "detail", "weight"],
+      "properties": {
+        "type": {
+          "enum": ["tax_delinquent", "lis_pendens", "foreclosure_judgment", "sale_scheduled", "probate", "code_case",
+                   "stalled_permit", "expired_listing", "long_dom", "price_cuts", "absentee", "no_homestead", "long_tenure"]
+        },
+        "source": { "type": "string" },
+        "sourceDate": { "type": "string", "format": "date" },
+        "detail": { "type": "string" },
+        "weight": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "deal": {
+      "type": "object",
+      "required": ["countyCode", "parcelId", "county", "wave", "address", "city", "zip", "ownerName", "homestead",
+                   "lat", "lng", "stackScore", "confidence", "foreclosureStage", "arv", "compCount", "compMethod",
+                   "repairTier", "repairs", "encumbrances", "holdingCosts", "insuranceCarry", "mao", "contractPrice",
+                   "wholesaleFee", "exit", "signals"],
+      "properties": {
+        "countyCode": { "type": "integer", "minimum": 1, "maximum": 67 },
+        "parcelId": { "type": "string", "minLength": 1 },
+        "county": { "type": "string" },
+        "wave": { "enum": [1, 2, 3] },
+        "address": { "type": "string" },
+        "city": { "type": "string" },
+        "zip": { "type": "string", "pattern": "^[0-9]{5}$" },
+        "ownerName": { "type": "string" },
+        "mailingState": { "type": ["string", "null"] },
+        "homestead": { "type": "boolean" },
+        "yearBuilt": { "type": ["integer", "null"] },
+        "livingSqft": { "type": ["integer", "null"] },
+        "justValue": { "type": ["number", "null"] },
+        "floodZone": { "type": ["string", "null"] },
+        "lat": { "type": "number", "minimum": 24.3, "maximum": 31.1 },
+        "lng": { "type": "number", "minimum": -87.7, "maximum": -79.8 },
+        "outline": { "type": ["array", "null"], "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 } },
+        "stackScore": { "type": "number", "minimum": 0, "maximum": 100 },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "foreclosureStage": { "enum": ["none", "lis_pendens", "judgment", "sale_scheduled"] },
+        "delinquentAmount": { "type": "number", "minimum": 0 },
+        "certificateAgeYears": { "type": "integer", "minimum": 0 },
+        "probate": { "type": "boolean" },
+        "codeCases": { "type": "integer", "minimum": 0 },
+        "arv": { "type": "number", "minimum": 0 },
+        "compCount": { "type": "integer", "minimum": 0 },
+        "compMethod": { "enum": ["BRIDGE", "SDF", "BOTH"] },
+        "repairTier": { "enum": ["cosmetic", "moderate", "heavy"] },
+        "repairs": { "type": "number", "minimum": 0 },
+        "encumbrances": { "type": "number", "minimum": 0 },
+        "holdingCosts": { "type": "number", "minimum": 0 },
+        "insuranceCarry": { "type": "number", "minimum": 0 },
+        "mao": { "type": "number" },
+        "contractPrice": { "type": "number", "minimum": 0 },
+        "wholesaleFee": { "type": "number" },
+        "exit": { "enum": ["wholesale", "flip", "list", "hold", "pass", "screen_only"] },
+        "complianceFlags": { "type": "array", "items": { "type": "string" } },
+        "signals": { "type": "array", "items": { "$ref": "#/$defs/signal" }, "minItems": 1 }
+      }
+    }
+  }
+}
