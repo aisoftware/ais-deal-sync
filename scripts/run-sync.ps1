@@ -1,13 +1,17 @@
 <#
 .SYNOPSIS
-  Weekly ais-deal-sync run (AIS-SPEC-SYNC-001 §8). Publishes the newest shortlist in inbox\ to DealDesk.
+  Weekly ais-deal-sync run (AIS-SPEC-SYNC-001 §8). With -RunFinder, first builds this week's shortlist with
+  AisDealFinder (active listings + DOR roll); then publishes the newest shortlist in inbox\ to DealDesk.
 .NOTES
-  Reads DEALDESK_DATABASE_URL from the environment of the account the scheduled task runs as.
-  Exit codes: 0 published (or nothing to do with -AllowEmpty) · 1 refused · 2 publish failed · 3 config · 4 no shortlist file.
+  Reads DEALDESK_DATABASE_URL (and, with -RunFinder, AIS_SQL_CONNECTION and BRIDGE_ACCESS_TOKEN) from the
+  environment of the account the scheduled task runs as.
+  Exit codes: 0 published (or nothing to do with -AllowEmpty) · 1 refused · 2 publish failed · 3 config · 4 no shortlist file
+  · 5 the finder failed (nothing published this week).
 #>
 param(
     [string]$Root = "C:\ais\deal-sync",
-    [switch]$AllowEmpty
+    [switch]$AllowEmpty,
+    [switch]$RunFinder
 )
 $ErrorActionPreference = "Stop"
 
@@ -15,8 +19,10 @@ $inbox     = Join-Path $Root "inbox"
 $processed = Join-Path $Root "processed"
 $failed    = Join-Path $Root "failed"
 $logs      = Join-Path $Root "logs"
+$snapshots = Join-Path $Root "snapshots"
 $exe       = Join-Path $Root "bin\AisDealSync.exe"
-foreach ($d in $inbox, $processed, $failed, $logs) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+$finder    = Join-Path $Root "bin\AisDealFinder.exe"
+foreach ($d in $inbox, $processed, $failed, $logs, $snapshots) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $log   = Join-Path $logs "sync-$stamp.log"
@@ -24,6 +30,13 @@ function Log([string]$m) { "$(Get-Date -Format s)  $m" | Tee-Object -FilePath $l
 
 if (-not $env:DEALDESK_DATABASE_URL) { Log "DEALDESK_DATABASE_URL is not set for this account."; exit 3 }
 if (-not (Test-Path $exe)) { Log "Publisher not found at $exe. Run dotnet publish first (see README)."; exit 3 }
+
+if ($RunFinder) {
+    if (-not (Test-Path $finder)) { Log "Finder not found at $finder. Run dotnet publish first (see README)."; exit 3 }
+    Log "Building this week's shortlist"
+    & $finder run --out $inbox --snapshots $snapshots *>&1 | ForEach-Object { Log $_ }
+    if ($LASTEXITCODE -ne 0) { Log "Finder failed (exit $LASTEXITCODE); nothing published."; exit 5 }
+}
 
 $file = Get-ChildItem -Path $inbox -Filter *.json -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $file) {

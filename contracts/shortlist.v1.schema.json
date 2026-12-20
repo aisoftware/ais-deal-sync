@@ -34,7 +34,7 @@
       "properties": {
         "type": {
           "enum": ["tax_delinquent", "lis_pendens", "foreclosure_judgment", "sale_scheduled", "probate", "code_case",
-                   "stalled_permit", "expired_listing", "long_dom", "price_cuts", "absentee", "no_homestead", "long_tenure"]
+                   "stalled_permit", "expired_listing", "long_dom", "price_cuts", "distressed_remarks", "absentee", "no_homestead", "long_tenure"]
         },
         "source": { "type": "string" },
         "sourceDate": { "type": "string", "format": "date" },

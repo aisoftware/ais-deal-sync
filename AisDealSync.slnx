@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/AisDealFinder/AisDealFinder.csproj" />
     <Project Path="src/AisDealSync/AisDealSync.csproj" />
   </Folder>
   <Folder Name="/tests/">

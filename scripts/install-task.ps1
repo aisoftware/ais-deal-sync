@@ -11,6 +11,7 @@
 param(
     [Parameter(Mandatory)] [string]$RunAs,
     [string]$Root = "C:\ais\deal-sync",
+    [switch]$RunFinder,
     [string]$At = "06:15",
     [ValidateSet("Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday")] [string]$Day = "Monday",
     [string]$TaskName = "AIS Deal Sync"
@@ -21,7 +22,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Root "scripts") | Out-Null
 Copy-Item (Join-Path $PSScriptRoot "run-sync.ps1") (Join-Path $Root "scripts\run-sync.ps1") -Force
 
 $action  = New-ScheduledTaskAction -Execute "powershell.exe" `
-           -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$Root\scripts\run-sync.ps1`" -Root `"$Root`""
+           -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$Root\scripts\run-sync.ps1`" -Root `"$Root`"$(if ($RunFinder) { ' -RunFinder' })"
 $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $Day -At $At
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 30) `
             -ExecutionTimeLimit (New-TimeSpan -Hours 1)

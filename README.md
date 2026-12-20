@@ -51,6 +51,34 @@ Each week the scoring run drops its file in `C:\ais\deal-sync\inbox\`. `run-sync
 newest file, moves it to `processed\` (or `failed\` when refused), and writes a log to `logs\`. A failed publish
 leaves the file in `inbox\` so the task's retries pick it up. Logs are never deleted automatically.
 
+## Deal-finder v0 (`AisDealFinder`)
+
+Builds the weekly Escambia shortlist so there is something real to publish. Bridge (dataset `pensacola`) only carries
+active listings, so v0 looks for **stale active listings**: long days on market against the ZIP norm, price cuts, or
+as-is / investor wording in the remarks. Each listing is joined to the DOR roll (`FloridaPropertyUpdate`, CO_NO 27) by
+parcel number (address + ZIP as a fallback) to add owner signals (absentee, no homestead), and valued from at least
+three qualified DOR sales of similar homes in the last 24 months (ZIP first, then countywide). Every deal carries two
+flags: it is listed with another brokerage, so offers go agent-to-agent, and liens and taxes are not loaded yet, so a
+title search comes before any offer. All weights and offer constants are placeholders until the Phase 3 backtest.
+
+```powershell
+dotnet publish src/AisDealFinder -c Release -r win-x64 --self-contained false -o C:\ais\deal-sync\bin
+
+# Secrets for the service account (never in the repo or in chat)
+[Environment]::SetEnvironmentVariable("AIS_SQL_CONNECTION", "Server=...;Database=...;Integrated Security=true;TrustServerCertificate=true", "User")
+[Environment]::SetEnvironmentVariable("BRIDGE_ACCESS_TOKEN", "<server token>", "User")
+# Optional: AIS_NAL_TABLE (default dbo.FloridaPropertyUpdate), BRIDGE_DATASET (default pensacola)
+
+# One run by hand: writes inbox\escambia-listings-<date>.json and snapshots\bridge-active-<date>.json
+C:\ais\deal-sync\bin\AisDealFinder.exe run
+
+# Weekly: finder then publisher in one task
+.\scripts\install-task.ps1 -RunAs "AIS\svc-dealsync" -Day Monday -At "06:15" -RunFinder
+```
+
+`--nal-csv` and `--bridge-json` run it from files instead of SQL Server and the API. The weekly Bridge snapshots are
+kept so a later version can spot listings that disappear without selling (expired or withdrawn).
+
 ## Develop and test
 
 ```bash
@@ -66,4 +94,4 @@ Integration tests work inside made-up counties with unique parcel IDs, so they n
 
 ## Not in v1
 
-SQL Server as a direct source (v1.1), the county loaders and the scoring run (own specs), outreach.
+The county distress loaders (tax certificates, lis pendens, probate, code cases), off-market parcels (needs FDOR parcel geometry), outreach.

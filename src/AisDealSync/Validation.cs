@@ -24,7 +24,7 @@ public static partial class Validator
     public static readonly HashSet<string> SignalTypes =
     [
         "tax_delinquent", "lis_pendens", "foreclosure_judgment", "sale_scheduled", "probate", "code_case",
-        "stalled_permit", "expired_listing", "long_dom", "price_cuts", "absentee", "no_homestead", "long_tenure",
+        "stalled_permit", "expired_listing", "long_dom", "price_cuts", "distressed_remarks", "absentee", "no_homestead", "long_tenure",
     ];
     public static readonly HashSet<string> ForeclosureStages = ["none", "lis_pendens", "judgment", "sale_scheduled"];
     public static readonly HashSet<string> CompMethods = ["BRIDGE", "SDF", "BOTH"];

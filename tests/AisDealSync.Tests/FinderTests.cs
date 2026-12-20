@@ -1,0 +1,186 @@
+using AisDealFinder;
+using AisDealSync;
+using Xunit;
+
+namespace AisDealSync.Tests;
+
+public class FinderTests
+{
+    private static readonly DateOnly AsOf = new(2026, 12, 21);
+
+    private static NalParcel Parcel(string id, string addr, int sqft, string zip = "32505", bool homestead = false,
+        string ownerState = "FL", string ownerAddr = "", int yearBuilt = 1985, string use = "1", params NalSale[] sales) =>
+        new()
+        {
+            ParcelId = id, CountyCode = 27, AssessmentYear = 2025, DorUseCode = use, LivingSqft = sqft, YearBuilt = yearBuilt,
+            Homestead = homestead, OwnerName = "TEST OWNER", OwnerState = ownerState,
+            OwnerAddress = ownerAddr.Length > 0 ? ownerAddr : addr, SitusAddress = addr, SitusCity = "PENSACOLA", SitusZip = zip,
+            JustValue = 150000, Sales = sales,
+        };
+
+    private static NalSale Sold(decimal price, int monthsAgo = 6) => new(AsOf.AddMonths(-monthsAgo), price, 1, "I");
+
+    /// <summary>Five qualified sales of 1,200 sqft homes in 32505 at $150/sqft.</summary>
+    private static List<NalParcel> CompsAt150() =>
+        Enumerable.Range(1, 5).Select(i => Parcel($"COMP{i:D12}", $"{100 + i} TEST ST", 1200, sales: Sold(180000))).ToList();
+
+    private static BridgeListing Listing(string parcel, decimal price, decimal? original = null, int dom = 30,
+        string? remarks = null, string zip = "32505", string? address = null) => new()
+    {
+        ListingKey = "K" + parcel, ListingId = "MLS" + parcel[^4..], StandardStatus = "Active", PropertyType = "Residential",
+        ParcelNumber = parcel, UnparsedAddress = address, PostalCode = zip, Latitude = 30.45, Longitude = -87.25,
+        ListPrice = price, OriginalListPrice = original ?? price, DaysOnMarket = dom, PublicRemarks = remarks,
+    };
+
+    [Fact]
+    public void Stale_listing_with_as_is_remarks_becomes_a_wholesale_deal()
+    {
+        var roll = CompsAt150();
+        roll.Add(Parcel("SUBJ00000000001", "500 MAIN ST", 1200, ownerState: "GA"));
+        var listing = Listing("SUBJ-0000-0000-001", 40000, original: 48000, dom: 200, remarks: "Sold AS-IS. Investor special, cash only.");
+
+        var (s, report) = Finder.Build(roll, [listing], new FinderOptions(AsOf));
+
+        Assert.Equal(1, report.Shortlisted);
+        var d = Assert.Single(s.Deals);
+        Assert.Equal("SUBJ00000000001", d.ParcelId);
+        Assert.Equal("heavy", d.RepairTier);
+        Assert.Equal(180000, d.Arv);                 // 1,200 sqft × $150
+        Assert.Equal(1200 * 65, d.Repairs);
+        Assert.Equal(180000 * 0.7m - 78000 - 14400, d.Mao);
+        Assert.Equal("wholesale", d.Exit);
+        Assert.Equal("SDF", d.CompMethod);
+        Assert.Contains(Finder.ListedFlag, d.ComplianceFlags);
+        Assert.Contains(Finder.EncumbranceFlag, d.ComplianceFlags);
+        Assert.Equal(["long_dom", "price_cuts", "distressed_remarks", "absentee", "no_homestead"], d.Signals.Select(x => x.Type));
+        Assert.Equal(Math.Min(100, 12 + 8 + 15 + 10 + 5 + 10), d.StackScore);
+        Assert.True(Validator.Validate(s) is { Refused: false, Rejected.Count: 0 });
+    }
+
+    [Fact]
+    public void Listing_without_market_friction_is_skipped()
+    {
+        var roll = CompsAt150();
+        roll.Add(Parcel("SUBJ00000000002", "502 MAIN ST", 1200));
+        var (s, report) = Finder.Build(roll, [Listing("SUBJ00000000002", 70000, dom: 10)], new FinderOptions(AsOf));
+        Assert.Empty(s.Deals);
+        Assert.Equal(1, report.NoFriction);
+    }
+
+    [Fact]
+    public void Overpriced_listing_is_passed_and_left_out()
+    {
+        var roll = CompsAt150();
+        roll.Add(Parcel("SUBJ00000000003", "504 MAIN ST", 1200));
+        var (s, _) = Finder.Build(roll, [Listing("SUBJ00000000003", 179000, dom: 300)], new FinderOptions(AsOf));
+        Assert.Empty(s.Deals);
+    }
+
+    [Fact]
+    public void Matches_by_address_when_the_listing_has_no_parcel_number()
+    {
+        var roll = CompsAt150();
+        roll.Add(Parcel("SUBJ00000000004", "506 N MAIN STREET", 1200));
+        var l = Listing("XXXX00000000004", 60000, dom: 250, address: "506 North Main St, Pensacola, FL 32505") with { ParcelNumber = null };
+        var (s, report) = Finder.Build(roll, [l], new FinderOptions(AsOf));
+        Assert.Equal(1, report.Matched);
+        Assert.Equal("SUBJ00000000004", Assert.Single(s.Deals).ParcelId);
+    }
+
+    [Fact]
+    public void Long_dom_threshold_follows_the_zip_median()
+    {
+        var roll = CompsAt150();
+        roll.Add(Parcel("SUBJ00000000005", "508 MAIN ST", 1200));
+        // Other listings in the ZIP sit for 120 days, so 150 days is not unusual (threshold 240).
+        var others = Enumerable.Range(0, 5).Select(i => Listing($"OTHR0000000000{i}", 100000, dom: 120)).ToList();
+        var (s, _) = Finder.Build(roll, [.. others, Listing("SUBJ00000000005", 60000, dom: 150)], new FinderOptions(AsOf));
+        Assert.Empty(s.Deals);
+    }
+
+    [Fact]
+    public void Widens_comps_countywide_when_the_zip_is_thin()
+    {
+        var roll = Enumerable.Range(1, 4).Select(i => Parcel($"COMP{i:D12}", $"{i} ELM ST", 1150, zip: "32503", sales: Sold(172500))).ToList();
+        roll.Add(Parcel("SUBJ00000000006", "510 MAIN ST", 1200));
+        var (s, _) = Finder.Build(roll, [Listing("SUBJ00000000006", 40000, dom: 400, remarks: "needs work")], new FinderOptions(AsOf));
+        var d = Assert.Single(s.Deals);
+        Assert.Equal(4, d.CompCount);
+        Assert.Contains(d.ComplianceFlags, f => f.Contains("widened"));
+        Assert.Equal(0.64m, d.Confidence);   // 0.5 + 0.06×4 − 0.1
+    }
+
+    [Fact]
+    public void Ignores_unqualified_old_and_differently_typed_sales()
+    {
+        var roll = new List<NalParcel>
+        {
+            Parcel("C1", "1 A ST", 1200, sales: new NalSale(AsOf.AddMonths(-3), 180000, 11, "I")),   // quit claim
+            Parcel("C2", "2 A ST", 1200, sales: Sold(180000, monthsAgo: 30)),                       // too old
+            Parcel("C3", "3 A ST", 1200, use: "4", sales: Sold(180000)),                            // condo
+            Parcel("C4", "4 A ST", 3000, sales: Sold(450000)),                                      // too big
+            Parcel("SUBJ00000000007", "512 MAIN ST", 1200),
+        };
+        var (s, report) = Finder.Build(roll, [Listing("SUBJ00000000007", 50000, dom: 400)], new FinderOptions(AsOf));
+        Assert.Empty(s.Deals);
+        Assert.Equal(1, report.NoValuation);
+    }
+
+    [Fact]
+    public void Envelope_is_a_complete_escambia_run()
+    {
+        var (s, _) = Finder.Build([], [], new FinderOptions(AsOf));
+        Assert.Equal(Shortlist.SchemaId, s.Schema);
+        Assert.Equal("escambia-listings-2026-12-21", s.RunKey);
+        Assert.True(s.Complete);
+        Assert.Equal(["Escambia"], s.Scope.Counties);
+    }
+
+    [Theory]
+    [InlineData("Charming home, sold as is", "heavy")]
+    [InlineData("Handyman special with TLC", "heavy")]
+    [InlineData("Needs updating but great bones", "moderate")]
+    [InlineData("Move-in ready, new roof", null)]
+    [InlineData("Basis of the price is the market", null)]
+    public void Classifies_listing_remarks(string remarks, string? tier) =>
+        Assert.Equal(tier, Finder.ClassifyRemarks(remarks).Tier);
+
+    [Fact]
+    public void Absentee_uses_state_or_a_different_mailing_address()
+    {
+        Assert.True(Finder.IsAbsentee(Parcel("P", "1 A ST", 1000, ownerState: "TX")));
+        Assert.True(Finder.IsAbsentee(Parcel("P", "1 A ST", 1000, ownerAddr: "PO BOX 12")));
+        Assert.False(Finder.IsAbsentee(Parcel("P", "1 A STREET", 1000, ownerAddr: "1 A ST")));
+    }
+
+    [Fact]
+    public void Reads_the_roll_from_csv_with_null_text()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var header = string.Join(',', NalParcel.Columns);
+            string Row(string id, string co) => string.Join(',', NalParcel.Columns.Select(c => c switch
+            {
+                "CO_NO" => co, "PARCEL_ID" => id, "ASMNT_YR" => "2025", "DOR_UC" => "001", "TOT_LVG_AREA" => "1,200".Replace(",", ""),
+                "EXMPT_01" => "NULL", "OWN_NAME" => "\"SMITH, JOHN\"", "PHY_ADDR1" => "9 OAK ST", "PHY_ZIPCD" => "32505.0",
+                "SALE_PRC1" => "180000", "SALE_YR1" => "2026", "SALE_MO1" => "3", "QUAL_CD1" => "01", "VI_CD1" => "I",
+                _ => "NULL",
+            }));
+            File.WriteAllText(path, $"{header}\r\n{Row("000S007900000002", "27")}\r\n{Row("OTHERCOUNTY", "28")}\r\n");
+            var rows = new CsvNalSource(path).LoadAsync(27, CancellationToken.None).Result;
+            var p = Assert.Single(rows);
+            Assert.Equal("1", p.DorUseCode);
+            Assert.True(p.IsResidential);
+            Assert.False(p.Homestead);
+            Assert.Equal("SMITH, JOHN", p.OwnerName);
+            Assert.Equal("32505", p.SitusZip);
+            Assert.True(Assert.Single(p.Sales).IsQualifiedImproved);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Options_reject_unknown_flags() =>
+        Assert.Throws<ArgumentException>(() => AisDealFinder.Program.ParseOptions(["--county", "x"]));
+}
