@@ -102,9 +102,11 @@ public static class Program
 
         var (shortlist, report) = Finder.Build(roll, listings, new FinderOptions(asOf, max));
         Console.WriteLine(
-            $"Listings {report.ActiveListings}, residential active {report.Residential}, matched to a parcel {report.Matched} " +
-            $"(no match {report.NoParcelMatch}), no coordinates {report.NoCoordinates}, no friction {report.NoFriction}, " +
-            $"no comps {report.NoValuation}, shortlisted {report.Shortlisted}.");
+            $"Listings {report.ActiveListings}, residential active {report.Residential}, other counties {report.OtherCounty}, " +
+            $"matched to a parcel {report.Matched} (no match {report.NoParcelMatch}), no coordinates {report.NoCoordinates}, " +
+            $"no friction {report.NoFriction}, no comps {report.NoValuation}, duplicates merged {report.DuplicateParcel}, " +
+            $"priced above an investor offer {report.Matched - report.NoCoordinates - report.NoFriction - report.NoValuation - report.DuplicateParcel - report.Shortlisted}, " +
+            $"shortlisted {report.Shortlisted}.");
 
         var check = Validator.Validate(shortlist);
         foreach (var issue in check.Rejected) Console.WriteLine($"  invalid {issue.DealId}: {issue.Reason}");

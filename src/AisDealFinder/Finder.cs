@@ -33,11 +33,13 @@ public sealed record FinderReport
 {
     public int ActiveListings { get; set; }
     public int Residential { get; set; }
+    public int OtherCounty { get; set; }
     public int Matched { get; set; }
     public int NoParcelMatch { get; set; }
     public int NoCoordinates { get; set; }
     public int NoFriction { get; set; }
     public int NoValuation { get; set; }
+    public int DuplicateParcel { get; set; }
     public int Shortlisted { get; set; }
 }
 
@@ -82,6 +84,10 @@ public static partial class Finder
         var deals = new List<DealInput>();
         foreach (var l in active)
         {
+            // The PAR MLS covers neighbouring counties too; only listings outside Escambia are skipped here.
+            if (!string.IsNullOrWhiteSpace(l.CountyOrParish) &&
+                !l.CountyOrParish.Contains(o.CountyName, StringComparison.OrdinalIgnoreCase))
+            { report.OtherCounty++; continue; }
             var parcel = Match(l, byParcel, byAddress);
             if (parcel is null) { report.NoParcelMatch++; continue; }
             report.Matched++;
@@ -188,7 +194,14 @@ public static partial class Finder
             });
         }
 
-        var shortlist = deals
+        // One parcel can carry more than one active listing (relisted, or listed twice); keep the strongest.
+        var unique = deals
+            .GroupBy(d => d.ParcelKey)
+            .Select(g => g.OrderByDescending(d => d.StackScore).ThenBy(d => d.ContractPrice).First())
+            .ToList();
+        report.DuplicateParcel = deals.Count - unique.Count;
+
+        var shortlist = unique
             .Where(d => d.Exit != "pass")
             .OrderByDescending(d => d.StackScore).ThenByDescending(d => d.Mao)
             .Take(o.MaxDeals)

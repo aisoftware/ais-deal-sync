@@ -136,6 +136,30 @@ public class FinderTests
         Assert.Equal(["Escambia"], s.Scope.Counties);
     }
 
+    [Fact]
+    public void Two_listings_on_one_parcel_become_one_deal()
+    {
+        var roll = CompsAt150();
+        roll.Add(Parcel("SUBJ00000000008", "514 MAIN ST", 1200));
+        var a = Listing("SUBJ00000000008", 40000, dom: 400, remarks: "as-is");
+        var b = Listing("SUBJ00000000008", 40000, dom: 10, remarks: "as-is") with { ListingKey = "K2" };
+        var (s, report) = Finder.Build(roll, [a, b], new FinderOptions(AsOf));
+        Assert.Single(s.Deals);
+        Assert.Equal(1, report.DuplicateParcel);
+        Assert.Contains(s.Deals[0].Signals, x => x.Type == "long_dom");
+    }
+
+    [Fact]
+    public void Listings_in_other_counties_are_counted_and_skipped()
+    {
+        var roll = CompsAt150();
+        roll.Add(Parcel("SUBJ00000000009", "516 MAIN ST", 1200));
+        var l = Listing("SUBJ00000000009", 40000, dom: 400) with { CountyOrParish = "Santa Rosa" };
+        var (s, report) = Finder.Build(roll, [l, l with { CountyOrParish = "Escambia", ListingKey = "K9" }], new FinderOptions(AsOf));
+        Assert.Equal(1, report.OtherCounty);
+        Assert.Single(s.Deals);
+    }
+
     [Theory]
     [InlineData("Charming home, sold as is", "heavy")]
     [InlineData("Handyman special with TLC", "heavy")]
