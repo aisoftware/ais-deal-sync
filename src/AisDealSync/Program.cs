@@ -41,7 +41,7 @@ internal static class Cli
             Console.Error.WriteLine($"Configuration error: {ex.Message}");
             return 3;
         }
-        catch (Exception ex) when (ex is JsonException or InvalidDataException or FileNotFoundException)
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException or IOException)
         {
             Console.Error.WriteLine($"Could not read the shortlist: {ex.Message}");
             return 1;
