@@ -42,12 +42,16 @@ public sealed record County(string Name, int Code)
             .Distinct().ToList();
     }
 
-    /// <summary>True for "Santa Rosa", "SantaRosa" and "Santa Rosa County"; the MLS feed isn't consistent.</summary>
+    /// <summary>
+    /// True for "Santa Rosa", "SantaRosa", "Santa Rosa County" and "Santa Rosa - Fl". The MLS writes Escambia as
+    /// "Escambia - Fl" because Alabama has an Escambia County too, so "Escambia - Al" must not match.
+    /// </summary>
     public bool Matches(string mlsCounty) => SameName(Name, mlsCounty);
 
     private static bool SameName(string a, string b) => Key(a) == Key(b);
     private static string Key(string s)
     {
+        s = Regex.Replace(s, @"[\s\-,(]+(FL|Florida)\)?\s*$", "", RegexOptions.IgnoreCase);
         var k = new string(s.Where(char.IsLetter).ToArray()).ToUpperInvariant();
         return k.EndsWith("COUNTY", StringComparison.Ordinal) ? k[..^6] : k;
     }
@@ -62,6 +66,8 @@ public sealed record FinderReport
     public int OtherCounty { get; set; }
     public int Matched { get; set; }
     public int NoParcelMatch { get; set; }
+    /// <summary>Unmatched homes built in or after the roll year: the roll still shows them as land.</summary>
+    public int NewBuild { get; set; }
     public int NoCoordinates { get; set; }
     public int NoFriction { get; set; }
     public int NoValuation { get; set; }
@@ -91,11 +97,12 @@ public static partial class Finder
             byParcel.TryAdd(NormalizeParcel(p.ParcelId), p);
             if (p.SitusAddress.Length > 0 && p.SitusZip.Length == 5) byAddress.TryAdd($"{NormalizeAddress(p.SitusAddress)}|{p.SitusZip}", p);
         }
+        var rollYear = residential.Count > 0 ? residential.Max(p => p.AssessmentYear) : int.MaxValue;
         var comps = new CompIndex(residential, o.AsOf);
 
         var active = listings
             .Where(l => string.IsNullOrEmpty(l.StandardStatus) || l.StandardStatus.Equals("Active", StringComparison.OrdinalIgnoreCase))
-            .Where(l => string.IsNullOrEmpty(l.PropertyType) || l.PropertyType.Contains("Residential", StringComparison.OrdinalIgnoreCase))
+            .Where(IsHomeForSale)
             .ToList();
         report.Residential = active.Count;
 
@@ -115,7 +122,11 @@ public static partial class Finder
                 !new County(o.CountyName, o.CountyCode).Matches(l.CountyOrParish))
             { report.OtherCounty++; continue; }
             var parcel = Match(l, byParcel, byAddress);
-            if (parcel is null) { report.NoParcelMatch++; continue; }
+            if (parcel is null)
+            {
+                if (l.YearBuilt >= rollYear) report.NewBuild++; else report.NoParcelMatch++;
+                continue;
+            }
             report.Matched++;
             if (l.Latitude is not { } lat || l.Longitude is not { } lng ||
                 lat is < Validator.MinLat or > Validator.MaxLat || lng is < Validator.MinLng or > Validator.MaxLng)
@@ -245,6 +256,14 @@ public static partial class Finder
             Deals = shortlist,
         }, report);
     }
+
+    /// <summary>
+    /// Homes for sale only. The feed also carries "Residential Lease": a monthly rent read as a price would look like
+    /// a bargain on every one of them. A listing with no type is left out, because it could be either.
+    /// </summary>
+    internal static bool IsHomeForSale(BridgeListing l) =>
+        l.PropertyType is { } t && t.Contains("Residential", StringComparison.OrdinalIgnoreCase) &&
+        !t.Contains("Lease", StringComparison.OrdinalIgnoreCase) && !t.Contains("Rent", StringComparison.OrdinalIgnoreCase);
 
     private static string RunKeyFor(IEnumerable<string> counties, DateOnly asOf) =>
         $"{string.Join('-', counties.Select(c => c.ToLowerInvariant().Replace(' ', '-')))}-listings-{asOf:yyyy-MM-dd}";

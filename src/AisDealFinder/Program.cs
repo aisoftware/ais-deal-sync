@@ -99,7 +99,7 @@ public static class Program
             Console.WriteLine($"Saved {listings.Count} active listings to {saved}");
         }
 
-        Console.WriteLine($"Loaded {listings.Count} listings.");
+        Console.WriteLine($"Loaded {listings.Count} listings, {listings.Count(Finder.IsHomeForSale)} of them homes for sale.");
         var parts = new List<Shortlist>();
         foreach (var county in counties)
         {
@@ -114,11 +114,12 @@ public static class Program
             var inCounty = r.Matched + r.NoParcelMatch;
             if (inCounty == 0 || r.Matched == 0)
             {
-                Console.WriteLine($"WARNING: {county.Name} skipped. {inCounty} listings, none matched to its {roll.Count} parcels.");
+                Console.WriteLine($"WARNING: {county.Name} skipped. {inCounty} listings, none matched to its {roll.Count} parcels. " +
+                    $"Counties in the feed: {string.Join(", ", listings.Select(l => l.CountyOrParish).Distinct().Take(12))}.");
                 continue;
             }
             Console.WriteLine(
-                $"{county.Name}: {roll.Count} parcels, {inCounty} active homes, matched {r.Matched} ({(double)r.Matched / inCounty:P0}), " +
+                $"{county.Name}: {roll.Count} parcels, {inCounty + r.NewBuild} homes for sale, {r.NewBuild} too new for the roll, matched {r.Matched} of the other {inCounty} ({(double)r.Matched / inCounty:P0}), " +
                 $"no coordinates {r.NoCoordinates}, no friction {r.NoFriction}, no comps {r.NoValuation}, duplicates merged {r.DuplicateParcel}, " +
                 $"priced above an investor offer {r.Matched - r.NoCoordinates - r.NoFriction - r.NoValuation - r.DuplicateParcel - r.Shortlisted}, " +
                 $"shortlisted {r.Shortlisted}.");

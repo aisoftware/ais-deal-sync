@@ -176,6 +176,39 @@ public class FinderTests
         Assert.Equal("santa-rosa-listings-2026-12-21", s.RunKey);
     }
 
+    [Theory]
+    [InlineData("Escambia - Fl", true)]
+    [InlineData("Escambia", true)]
+    [InlineData("Escambia (FL)", true)]
+    [InlineData("Escambia County, Florida", true)]
+    [InlineData("Escambia - Al", false)]
+    [InlineData("Santa Rosa", false)]
+    public void Escambia_matches_the_mls_label_but_not_alabama(string mls, bool expected) =>
+        Assert.Equal(expected, County.Known[0].Matches(mls));
+
+    [Theory]
+    [InlineData("Residential", 1)]
+    [InlineData("Residential Attached", 1)]
+    [InlineData("Residential Income", 1)]
+    [InlineData("Residential Lease", 0)]
+    [InlineData("Land", 0)]
+    [InlineData(null, 0)]
+    public void Only_homes_for_sale_are_screened(string? type, int expected)
+    {
+        var roll = CompsAt150();
+        roll.Add(Parcel("SUBJ00000000012", "522 MAIN ST", 1200));
+        var l = Listing("SUBJ00000000012", 2000, dom: 400) with { PropertyType = type };
+        Assert.Equal(expected, Finder.Build(roll, [l], new FinderOptions(AsOf)).Shortlist.Deals.Count);
+    }
+
+    [Fact]
+    public void New_builds_missing_from_the_roll_are_counted_apart()
+    {
+        var l = Listing("NEWBUILD0000001", 300000) with { YearBuilt = 2026 };
+        var (_, r) = Finder.Build(CompsAt150(), [l, l with { ParcelNumber = "OLD000000000001", YearBuilt = 1990 }], new FinderOptions(AsOf));
+        Assert.Equal((1, 1), (r.NewBuild, r.NoParcelMatch));
+    }
+
     [Fact]
     public void Counties_combine_into_one_valid_run()
     {
