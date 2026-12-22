@@ -12,6 +12,10 @@ public sealed record NalParcel
     public int AssessmentYear { get; init; }
     public string DorUseCode { get; init; } = "";
     public decimal? JustValue { get; init; }
+    /// <summary>Assessed value after the homestead cap.</summary>
+    public decimal? AssessedValue { get; init; }
+    /// <summary>The Tax Collector's account number (DOR ALT_KEY). Escambia fills it in; Santa Rosa leaves it empty.</summary>
+    public string Account { get; init; } = "";
     public int? YearBuilt { get; init; }
     public int? LivingSqft { get; init; }
     public bool Homestead { get; init; }
@@ -31,7 +35,7 @@ public sealed record NalParcel
     // Roll columns read by every source. Keep the SQL SELECT and the CSV reader on this one list.
     public static readonly string[] Columns =
     [
-        "CO_NO", "PARCEL_ID", "ASMNT_YR", "DOR_UC", "JV", "ACT_YR_BLT", "EFF_YR_BLT", "TOT_LVG_AREA", "EXMPT_01",
+        "CO_NO", "PARCEL_ID", "ALT_KEY", "ASMNT_YR", "DOR_UC", "JV", "AV_HMSTD", "AV_NSD", "ACT_YR_BLT", "EFF_YR_BLT", "TOT_LVG_AREA", "EXMPT_01",
         "QUAL_CD1", "VI_CD1", "SALE_PRC1", "SALE_YR1", "SALE_MO1",
         "QUAL_CD2", "VI_CD2", "SALE_PRC2", "SALE_YR2", "SALE_MO2",
         "OWN_NAME", "OWN_ADDR1", "OWN_CITY", "OWN_STATE", "PHY_ADDR1", "PHY_CITY", "PHY_ZIPCD",
@@ -43,6 +47,8 @@ public sealed record NalParcel
         return new NalParcel
         {
             ParcelId = S("PARCEL_ID"),
+            Account = S("ALT_KEY"),
+            AssessedValue = Dec(S("AV_HMSTD")) is > 0 and var h ? h : Dec(S("AV_NSD")),
             CountyCode = Int(S("CO_NO")) ?? 0,
             AssessmentYear = Int(S("ASMNT_YR")) ?? 0,
             DorUseCode = (Int(S("DOR_UC")) ?? -1).ToString(CultureInfo.InvariantCulture),

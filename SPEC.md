@@ -137,3 +137,21 @@ archives it to `processed\`, and writes a log to `logs\`.
 - A team member's status, assignee and notes survive a publish that updates the deal.
 - Dropped and resolved flags appear and clear as described; mock rows are untouched.
 - DealDesk shows the last sync time and turns amber when stale.
+
+## Addendum A: county records (2026-12-22)
+
+**Goal.** Surface owners under tax or foreclosure pressure in Escambia and Santa Rosa, listed or not, from sources whose terms allow it.
+
+**Checks written first** (`tests/AisDealSync.Tests/CountyRecordsTests.cs`):
+1. A redeemed, sold or past tax sale never becomes a deal.
+2. Taxes are subtracted once, even when two files list the same year; this year's bill isn't late until April 1.
+3. A homestead opening bid is reduced by half the assessed value before it counts as debt.
+4. A filing with an unknown payoff is held, never given an exit.
+5. A shared name or a lender's name never picks a home.
+6. A listed home never appears as off-market.
+7. The tax flag names the lists that were checked, and nothing more.
+8. A refused or changed web page is reported; it never reads as "no sales".
+
+**Placeholders to calibrate:** the record weights, the two-year rule, the 18-month lis pendens window, moderate repairs for unseen homes.
+
+**Still to prove on real data:** the live clerk page, the match rate, and each county's file layout.

@@ -29,6 +29,11 @@ public static class FinderConstants
 
     public const int WeightLongDom = 12, WeightPriceCuts = 8, WeightRemarks = 15, WeightAbsentee = 10, WeightNoHomestead = 5;
     public const int MultiSignalBonus = 10;
+
+    // County records. One late year is common; two or more, or a sale on the calendar, is pressure.
+    public const int MinDelinquentYears = 2;
+    public const int WeightTaxDeedSale = 30, WeightTaxDeedApplied = 25, WeightPerDelinquentYear = 8, MaxWeightDelinquentYears = 24;
+    public const int WeightLisPendens = 20, WeightForeclosureSale = 30;
 }
 
 /// <summary>A county the finder can screen, with its Florida Department of Revenue county number.</summary>
@@ -77,10 +82,21 @@ public sealed record FinderReport
     public int NoValuation { get; set; }
     public int DuplicateParcel { get; set; }
     public int Shortlisted { get; set; }
+
+    // Homes found through county records rather than a listing.
+    public int RecordHomes { get; set; }
+    public int RecordUnmatched { get; set; }
+    public int RecordAlreadyListed { get; set; }
+    public int RecordNoCoordinates { get; set; }
+    public int RecordNoValuation { get; set; }
+    /// <summary>Repairs and debts leave no offer worth making.</summary>
+    public int RecordNoRoom { get; set; }
+    public int OffMarket { get; set; }
 }
 
 /// <summary>
-/// Deal-finder v0: one county's active listings with market friction (long days on market, price cuts, as-is wording),
+/// Deal-finder: one county's active listings with market friction (long days on market, price cuts, as-is wording) and
+/// homes the county records show under pressure (back taxes, tax deed sales, foreclosure), listed or not. Both are
 /// enriched with owner signals from the DOR roll and valued from nearby qualified DOR sales.
 /// Output is a shortlist.v1 file that AisDealSync publishes to DealDesk.
 /// </summary>
@@ -89,10 +105,18 @@ public static partial class Finder
     public const string ListedFlag = "Listed with another brokerage: offers go agent-to-agent, no direct seller contact";
     public const string EncumbranceFlag = "Liens and taxes not yet loaded: title search required before any offer";
 
+    public const string OffMarketFlag = "Not listed for sale: confirm that first, then write to the owner by mail; check the do-not-call list before any call or text";
+    public const string ConditionFlag = "Condition unknown: priced for moderate repairs until someone sees it";
+    public const string HomesteadTaxDeedFlag = "Homestead facing a tax deed sale: counsel review before any offer";
+    public const string PayoffFlag = "Mortgage payoff unknown: the offer math doesn't subtract it";
+    public const string NameMatchFlag = "Court filing matched by owner name only: confirm the property on the filing itself";
+
     public static (Shortlist Shortlist, FinderReport Report) Build(
-        IReadOnlyList<NalParcel> roll, IReadOnlyList<BridgeListing> listings, FinderOptions o)
+        IReadOnlyList<NalParcel> roll, IReadOnlyList<BridgeListing> listings, FinderOptions o,
+        RecordMatches? records = null, IReadOnlyDictionary<string, GeoPoint>? coordinates = null)
     {
-        var report = new FinderReport { ActiveListings = listings.Count };
+        records ??= RecordMatches.None;
+        var report = new FinderReport { ActiveListings = listings.Count, RecordHomes = records.LeadParcels.Count, RecordUnmatched = records.Unmatched };
         var residential = roll.Where(p => p.IsResidential && p.CountyCode == o.CountyCode).ToList();
         var byParcel = new Dictionary<string, NalParcel>(StringComparer.Ordinal);
         var byAddress = new Dictionary<string, NalParcel>(StringComparer.Ordinal);
@@ -117,6 +141,11 @@ public static partial class Finder
             .GroupBy(x => x.Zip5)
             .Where(g => g.Count() >= 5)   // too few listings to say what is normal for the ZIP
             .ToDictionary(g => g.Key, g => Median(g.Select(x => (decimal)x.Dom!.Value)));
+
+        // Any active listing makes a home listed, including lots and rentals the screen itself skips.
+        var listed = listings
+            .Where(l => string.IsNullOrWhiteSpace(l.CountyOrParish) || new County(o.CountyName, o.CountyCode).Matches(l.CountyOrParish))
+            .Select(l => Match(l, byParcel, byAddress)).OfType<NalParcel>().Select(p => NormalizeParcel(p.ParcelId)).ToHashSet(StringComparer.Ordinal);
 
         var deals = new List<DealInput>();
         foreach (var l in active)
@@ -160,88 +189,59 @@ public static partial class Finder
                 signals.Add(Signal("distressed_remarks", mlsSource, asOfText,
                     $"Listing says: {string.Join(", ", phrases)}", FinderConstants.WeightRemarks));
 
-            if (signals.Count == 0) { report.NoFriction++; continue; }
+            var record = records.ByParcel.GetValueOrDefault(NormalizeParcel(parcel.ParcelId));
+            if (signals.Count == 0 && record is not { IsLead: true }) { report.NoFriction++; continue; }
+            if (record is not null) signals.InsertRange(0, record.Signals);
             var frictionCount = signals.Count;
+            signals.AddRange(OwnerSignals(parcel, rollDate));
 
-            if (IsAbsentee(parcel))
-                signals.Add(Signal("absentee", "FL DOR NAL mailing vs. situs", rollDate,
-                    parcel.OwnerState is { Length: > 0 } st && !st.Equals("FL", StringComparison.OrdinalIgnoreCase)
-                        ? $"Owner mailing address in {st}" : "Owner mailing address differs from the property", FinderConstants.WeightAbsentee));
-            if (!parcel.Homestead)
-                signals.Add(Signal("no_homestead", "FL DOR NAL exemptions", rollDate, "No homestead exemption", FinderConstants.WeightNoHomestead));
-
-            var listed = l.LivingArea is > 0 ? (int)l.LivingArea.Value : (int?)null;
+            var listedSqft = l.LivingArea is > 0 ? (int)l.LivingArea.Value : (int?)null;
             // Some roll areas include space that isn't heated. When the MLS figure is much smaller, use it: it values the home lower.
-            var sqft = parcel.LivingSqft is { } rollSqft && !(listed is > 300 && rollSqft > listed * 1.25m) ? rollSqft : listed;
+            var sqft = parcel.LivingSqft is { } rollSqft && !(listedSqft is > 300 && rollSqft > listedSqft * 1.25m) ? rollSqft : listedSqft;
             var yearBuilt = parcel.YearBuilt ?? l.YearBuilt;
             var valuation = comps.Value(parcel, sqft, yearBuilt);
             if (valuation is null || sqft is null) { report.NoValuation++; continue; }
 
             var tier = condition ?? (yearBuilt is < 1970 ? "moderate" : "cosmetic");
-            var arv = Math.Round(valuation.Value.PricePerSqft * sqft.Value / 1000m) * 1000m;
-            var repairs = Math.Round(sqft.Value * FinderConstants.RepairPerSqft[tier]);
-            var holding = Math.Round(arv * FinderConstants.HoldingAndClosingPct);
-            var mao = Math.Round(arv * FinderConstants.ArvMultiplier - repairs - holding);
-            var contract = Math.Max(0, mao - FinderConstants.TargetWholesaleFee);
-            var fee = mao - contract;
+            var offer = Offer(valuation.Value.PricePerSqft, sqft.Value, tier, (record?.TaxesOwed ?? 0) + (record?.Judgment ?? 0));
+            var (arv, mao) = (offer.Arv, offer.Mao);
             var listPrice = l.ListPrice ?? 0;
 
             string exit;
             if (mao <= 0 || listPrice <= 0 || listPrice > mao * FinderConstants.MaxListToMao) exit = "pass";
-            else if (tier != "cosmetic" && fee >= FinderConstants.MinWholesaleFee) exit = "wholesale";
+            else if (record is { PayoffUnknown: true }) exit = "hold";
+            else if (tier != "cosmetic" && offer.Fee >= FinderConstants.MinWholesaleFee) exit = "wholesale";
             else exit = "flip";
 
-            var stack = Math.Min(100m, signals.Sum(s => s.Weight) + (frictionCount >= 2 ? FinderConstants.MultiSignalBonus : 0));
-            var confidence = Math.Min(0.9m, 0.5m + 0.06m * Math.Min(valuation.Value.Count, 6) - valuation.Value.Area switch { CompArea.Neighborhood => 0m, CompArea.Zip => 0.05m, _ => 0.1m });
+            deals.Add(Deal(o, parcel, record, offer, valuation.Value, tier, exit, lat, lng, sqft.Value, yearBuilt, signals, frictionCount,
+            [
+                ListedFlag,
+                records.CoverageFlag,
+                .. record?.Flags ?? [],
+                .. (listPrice > 0 && arv >= listPrice * FinderConstants.SuspectValueToList
+                    ? new[] { $"Value is {arv / listPrice:0.0} times the asking price: check the sales yourself before relying on it" } : []),
+            ], FirstPart(l.UnparsedAddress), l.City ?? "", l.Zip5));
+        }
 
-            deals.Add(new DealInput
-            {
-                CountyCode = o.CountyCode,
-                ParcelId = parcel.ParcelId,
-                County = o.CountyName,
-                Wave = 1,
-                Address = Titleish(parcel.SitusAddress.Length > 0 ? parcel.SitusAddress : FirstPart(l.UnparsedAddress)),
-                City = Titleish(parcel.SitusCity.Length > 0 ? parcel.SitusCity : l.City ?? ""),
-                Zip = parcel.SitusZip.Length == 5 ? parcel.SitusZip : l.Zip5,
-                OwnerName = parcel.OwnerName.Length > 0 ? parcel.OwnerName : "Unknown owner",
-                MailingState = parcel.OwnerState.Length > 0 ? parcel.OwnerState : null,
-                Homestead = parcel.Homestead,
-                YearBuilt = yearBuilt,
-                LivingSqft = sqft,
-                JustValue = parcel.JustValue,
-                FloodZone = null,
-                Lat = lat,
-                Lng = lng,
-                StackScore = stack,
-                Confidence = Math.Round(confidence, 2),
-                ForeclosureStage = "none",
-                Arv = arv,
-                CompCount = valuation.Value.Count,
-                CompMethod = "SDF",
-                RepairTier = tier,
-                Repairs = repairs,
-                Encumbrances = 0,
-                HoldingCosts = holding,
-                InsuranceCarry = 0,
-                Mao = mao,
-                ContractPrice = contract,
-                WholesaleFee = fee,
-                Exit = exit,
-                ComplianceFlags =
-                [
-                    ListedFlag,
-                    EncumbranceFlag,
-                    .. valuation.Value.Area switch
-                    {
-                        CompArea.Neighborhood => Array.Empty<string>(),
-                        CompArea.Zip => ["Too few sales in this building or subdivision: value comes from similar homes in the ZIP"],
-                        _ => ["Few nearby sales: comps widened to countywide similar homes"],
-                    },
-                    .. (listPrice > 0 && arv >= listPrice * FinderConstants.SuspectValueToList
-                        ? new[] { $"Value is {arv / listPrice:0.0} times the asking price: check the sales yourself before relying on it" } : []),
-                ],
-                Signals = signals,
-            });
+        foreach (var (key, record) in records.ByParcel)
+        {
+            if (!record.IsLead || !byParcel.TryGetValue(key, out var parcel)) continue;
+            // A listed home was judged above, against its asking price. It must not come back as off-market.
+            if (listed.Contains(key)) { report.RecordAlreadyListed++; continue; }
+            if (coordinates is null || !coordinates.TryGetValue(key, out var at) || parcel.SitusZip.Length != 5 || parcel.SitusAddress.Length == 0 ||
+                at.Lat is < Validator.MinLat or > Validator.MaxLat || at.Lng is < Validator.MinLng or > Validator.MaxLng)
+            { report.RecordNoCoordinates++; continue; }
+            var valuation = comps.Value(parcel, parcel.LivingSqft, parcel.YearBuilt);
+            if (valuation is null) { report.RecordNoValuation++; continue; }
+
+            const string tier = "moderate";
+            var offer = Offer(valuation.Value.PricePerSqft, parcel.LivingSqft!.Value, tier, record.TaxesOwed + record.Judgment);
+            if (offer.Contract <= 0) { report.RecordNoRoom++; continue; }
+            var rollDate = parcel.AssessmentYear > 0 ? $"{parcel.AssessmentYear}-01-01" : o.AsOf.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            report.OffMarket++;
+            deals.Add(Deal(o, parcel, record, offer, valuation.Value, tier, record.PayoffUnknown ? "hold" : "wholesale", at.Lat, at.Lng, parcel.LivingSqft.Value,
+                parcel.YearBuilt, [.. record.Signals, .. OwnerSignals(parcel, rollDate)], record.Signals.Count,
+                [OffMarketFlag, records.CoverageFlag, .. record.Flags, ConditionFlag], "", o.CountyName + " County", ""));
         }
 
         // One parcel can carry more than one active listing (relisted, or listed twice); keep the strongest.
@@ -263,11 +263,89 @@ public static partial class Finder
             Schema = Shortlist.SchemaId,
             RunKey = RunKeyFor([o.CountyName], o.AsOf),
             GeneratedAt = DateTimeOffset.UtcNow,
-            Source = "AisDealFinder v0 (active listings + DOR roll)",
+            Source = "AisDealFinder v1 (active listings + county records + DOR roll)",
             Scope = new RunScope { Counties = [o.CountyName] },
             Complete = true,
             Deals = shortlist,
         }, report);
+    }
+
+    private readonly record struct OfferMath(decimal Arv, decimal Repairs, decimal Holding, decimal Debts, decimal Mao, decimal Contract)
+    {
+        public decimal Fee => Mao - Contract;
+    }
+
+    private static OfferMath Offer(decimal perSqft, int sqft, string tier, decimal debts)
+    {
+        var arv = Math.Round(perSqft * sqft / 1000m) * 1000m;
+        var repairs = Math.Round(sqft * FinderConstants.RepairPerSqft[tier]);
+        var holding = Math.Round(arv * FinderConstants.HoldingAndClosingPct);
+        var mao = Math.Round(arv * FinderConstants.ArvMultiplier - repairs - holding - debts);
+        return new OfferMath(arv, repairs, holding, debts, mao, Math.Max(0, mao - FinderConstants.TargetWholesaleFee));
+    }
+
+    private static IEnumerable<SignalInput> OwnerSignals(NalParcel p, string rollDate)
+    {
+        if (IsAbsentee(p))
+            yield return Signal("absentee", "FL DOR NAL mailing vs. situs", rollDate,
+                p.OwnerState is { Length: > 0 } st && !st.Equals("FL", StringComparison.OrdinalIgnoreCase)
+                    ? $"Owner mailing address in {st}" : "Owner mailing address differs from the property", FinderConstants.WeightAbsentee);
+        if (!p.Homestead)
+            yield return Signal("no_homestead", "FL DOR NAL exemptions", rollDate, "No homestead exemption", FinderConstants.WeightNoHomestead);
+    }
+
+    private static DealInput Deal(FinderOptions o, NalParcel parcel, ParcelRecord? record, OfferMath offer, (decimal PricePerSqft, int Count, CompArea Area) value,
+        string tier, string exit, double lat, double lng, int sqft, int? yearBuilt, List<SignalInput> signals, int pressureSignals, string[] flags,
+        string fallbackAddress, string fallbackCity, string fallbackZip)
+    {
+        var confidence = Math.Min(0.9m, 0.5m + 0.06m * Math.Min(value.Count, 6) - value.Area switch { CompArea.Neighborhood => 0m, CompArea.Zip => 0.05m, _ => 0.1m });
+        return new DealInput
+        {
+            CountyCode = o.CountyCode,
+            ParcelId = parcel.ParcelId,
+            County = o.CountyName,
+            Wave = 1,
+            Address = Titleish(parcel.SitusAddress.Length > 0 ? parcel.SitusAddress : fallbackAddress),
+            City = Titleish(parcel.SitusCity.Length > 0 ? parcel.SitusCity : fallbackCity),
+            Zip = parcel.SitusZip.Length == 5 ? parcel.SitusZip : fallbackZip,
+            OwnerName = parcel.OwnerName.Length > 0 ? parcel.OwnerName : "Unknown owner",
+            MailingState = parcel.OwnerState.Length > 0 ? parcel.OwnerState : null,
+            Homestead = parcel.Homestead,
+            YearBuilt = yearBuilt,
+            LivingSqft = sqft,
+            JustValue = parcel.JustValue,
+            FloodZone = null,
+            Lat = lat,
+            Lng = lng,
+            StackScore = Math.Min(100m, signals.Sum(s => s.Weight) + (pressureSignals >= 2 ? FinderConstants.MultiSignalBonus : 0)),
+            Confidence = Math.Round(confidence, 2),
+            ForeclosureStage = record?.Stage ?? "none",
+            DelinquentAmount = record?.TaxesOwed ?? 0,
+            CertificateAgeYears = record?.CertificateAgeYears ?? 0,
+            Arv = offer.Arv,
+            CompCount = value.Count,
+            CompMethod = "SDF",
+            RepairTier = tier,
+            Repairs = offer.Repairs,
+            Encumbrances = offer.Debts,
+            HoldingCosts = offer.Holding,
+            InsuranceCarry = 0,
+            Mao = offer.Mao,
+            ContractPrice = offer.Contract,
+            WholesaleFee = offer.Fee,
+            Exit = exit,
+            ComplianceFlags =
+            [
+                .. flags,
+                .. value.Area switch
+                {
+                    CompArea.Neighborhood => Array.Empty<string>(),
+                    CompArea.Zip => ["Too few sales in this building or subdivision: value comes from similar homes in the ZIP"],
+                    _ => ["Few nearby sales: comps widened to countywide similar homes"],
+                },
+            ],
+            Signals = signals,
+        };
     }
 
     /// <summary>

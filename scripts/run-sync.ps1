@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Weekly ais-deal-sync run (AIS-SPEC-SYNC-001 §8). With -RunFinder, first builds this week's shortlist with
-  AisDealFinder (active listings + DOR roll); then publishes the newest shortlist in inbox\ to DealDesk.
+  AisDealFinder (active listings, county records in records\, DOR roll); then publishes the newest shortlist in inbox\ to DealDesk.
 .NOTES
   Reads DEALDESK_DATABASE_URL (and, with -RunFinder, AIS_SQL_CONNECTION and BRIDGE_ACCESS_TOKEN) from the
   environment of the account the scheduled task runs as.
@@ -20,9 +20,10 @@ $processed = Join-Path $Root "processed"
 $failed    = Join-Path $Root "failed"
 $logs      = Join-Path $Root "logs"
 $snapshots = Join-Path $Root "snapshots"
+$records   = Join-Path $Root "records"
 $exe       = Join-Path $Root "bin\AisDealSync.exe"
 $finder    = Join-Path $Root "bin\AisDealFinder.exe"
-foreach ($d in $inbox, $processed, $failed, $logs, $snapshots) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+foreach ($d in $inbox, $processed, $failed, $logs, $snapshots, $records) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $log   = Join-Path $logs "sync-$stamp.log"
@@ -41,7 +42,7 @@ if (-not (Test-Path $exe)) { Log "Publisher not found at $exe. Run dotnet publis
 if ($RunFinder) {
     if (-not (Test-Path $finder)) { Log "Finder not found at $finder. Run dotnet publish first (see README)."; exit 3 }
     Log "Building this week's shortlist"
-    Run $finder @("run", "--out", $inbox, "--snapshots", $snapshots)
+    Run $finder @("run", "--out", $inbox, "--snapshots", $snapshots, "--records", $records)
     if ($LASTEXITCODE -ne 0) { Log "Finder failed (exit $LASTEXITCODE); nothing published."; exit 5 }
 }
 

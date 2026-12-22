@@ -5,12 +5,12 @@ using AisDealSync;
 namespace AisDealFinder;
 
 /// <summary>
-/// AisDealFinder v0. Exit codes: 0 shortlist written, 1 bad input or invalid output, 2 configuration error, 3 source unreachable.
+/// AisDealFinder. Exit codes: 0 shortlist written, 1 bad input or invalid output, 2 configuration error, 3 source unreachable.
 /// </summary>
 public static class Program
 {
     private const string Usage = """
-        AisDealFinder v0: stale-listing shortlist for DealDesk (Escambia and Santa Rosa)
+        AisDealFinder: weekly shortlist for DealDesk from listings and county records (Escambia and Santa Rosa)
 
         Usage:
           AisDealFinder run [options]
@@ -22,6 +22,8 @@ public static class Program
           --bridge-json <path>    Read listings from a saved snapshot instead of the Bridge API
           --out <folder>          Where the shortlist goes (default C:\ais\deal-sync\inbox)
           --snapshots <folder>    Where weekly Bridge snapshots go (default C:\ais\deal-sync\snapshots)
+          --records <folder>      County record files (default C:\ais\deal-sync\records); see README for the names
+          --fetch <yes|no>        Read this week's Escambia tax deed sales from the Clerk's site (default yes)
           --as-of <yyyy-MM-dd>    Run date (default today)
           --max <n>               Most deals to include per county (default 250)
 
@@ -80,6 +82,12 @@ public static class Program
         var outDir = o.GetValueOrDefault("out", @"C:\ais\deal-sync\inbox");
         var snapDir = o.GetValueOrDefault("snapshots", @"C:\ais\deal-sync\snapshots");
 
+        var recordsDir = o.GetValueOrDefault("records", @"C:\ais\deal-sync\records");
+        var fetch = o.GetValueOrDefault("fetch", "yes") switch
+        {
+            "yes" => true, "no" => false, var x => throw new FormatException($"--fetch is yes or no, not '{x}'."),
+        };
+
         var nal = NalSource(o);
 
         IReadOnlyList<BridgeListing> listings;
@@ -97,6 +105,8 @@ public static class Program
         }
 
         Console.WriteLine($"Loaded {listings.Count} listings, {listings.Count(Finder.IsHomeForSale)} of them homes for sale.");
+        using var web = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        if (fetch && counties.Any(c => c.Code == 27)) await FetchTaxDeedSalesAsync(web, recordsDir, asOf, ct);
         var parts = new List<Shortlist>();
         foreach (var county in counties)
         {
@@ -107,7 +117,12 @@ public static class Program
                 Console.WriteLine($"WARNING: {county.Name} skipped. The DOR roll has no parcels for county number {county.Code}.");
                 continue;
             }
-            var (part, r) = Finder.Build(roll, listings, new FinderOptions(asOf, max, county.Name, county.Code));
+            var book = RecordBook.Load(recordsDir, county, asOf);
+            foreach (var w in book.Warnings) Console.WriteLine($"WARNING: {w}");
+            foreach (var f in book.Loaded) Console.WriteLine($"{county.Name} records, {f}");
+            var records = book.Match(roll, asOf);
+            var places = await LocateAsync(new ParcelMap(web, recordsDir), county, records.LeadParcels, ct);
+            var (part, r) = Finder.Build(roll, listings, new FinderOptions(asOf, max, county.Name, county.Code), records, places);
             var inCounty = r.Matched + r.NoParcelMatch;
             if (inCounty == 0 || r.Matched == 0)
             {
@@ -118,8 +133,11 @@ public static class Program
             Console.WriteLine(
                 $"{county.Name}: {roll.Count} parcels, {inCounty + r.NewBuild} homes for sale, {r.NewBuild} too new for the roll, matched {r.Matched} of the other {inCounty} ({(double)r.Matched / inCounty:P0}), " +
                 $"no coordinates {r.NoCoordinates}, no friction {r.NoFriction}, no comps {r.NoValuation}, duplicates merged {r.DuplicateParcel}, " +
-                $"priced above an investor offer {r.Matched - r.NoCoordinates - r.NoFriction - r.NoValuation - r.DuplicateParcel - r.Shortlisted}, " +
+                $"priced above an investor offer {r.Matched - r.NoCoordinates - r.NoFriction - r.NoValuation - r.DuplicateParcel - (r.Shortlisted - r.OffMarket)}, " +
                 $"shortlisted {r.Shortlisted}.");
+            if (book.Records.Count > 0)
+                Console.WriteLine($"{county.Name} records: {book.Records.Count} open, {r.RecordUnmatched} not matched to a home, {r.RecordHomes} homes under pressure: {r.RecordAlreadyListed} already listed, " +
+                    $"{r.RecordNoCoordinates} without a map location or address, {r.RecordNoValuation} without enough comps, {r.RecordNoRoom} with no room for an offer, {r.OffMarket} off-market deals.");
             if (r.Matched < inCounty / 2)
                 Console.WriteLine($"WARNING: under half of {county.Name}'s listings matched a parcel. Its MLS parcel numbers may use another format.");
             parts.Add(part);
@@ -147,6 +165,30 @@ public static class Program
         File.Move(temp, final, overwrite: true);
         Console.WriteLine($"Wrote {shortlist.Deals.Count} deals to {final}");
         return 0;
+    }
+
+    /// <summary>A failure here never stops the run: last week's list still works for up to 14 days.</summary>
+    private static async Task FetchTaxDeedSalesAsync(HttpClient web, string recordsDir, DateOnly asOf, CancellationToken ct)
+    {
+        try
+        {
+            var sales = await new TaxDeedSales(web, TimeSpan.FromSeconds(2)).FetchAsync(asOf, ct);
+            Console.WriteLine($"Saved {sales.Count} Escambia tax deed files to {TaxDeedSales.Save(recordsDir, asOf, sales)}");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException)
+        {
+            Console.WriteLine($"WARNING: couldn't read this week's Escambia tax deed sales ({ex.Message}). Using the last saved list if it is under two weeks old.");
+        }
+    }
+
+    private static async Task<IReadOnlyDictionary<string, GeoPoint>> LocateAsync(ParcelMap map, County county, IReadOnlyList<string> parcels, CancellationToken ct)
+    {
+        try { return await map.LocateAsync(county, parcels, ct); }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            Console.WriteLine($"WARNING: the state parcel map is unavailable ({ex.Message}). Homes it hasn't placed before are left out this week.");
+            return map.Known(county);
+        }
     }
 
     private static INalSource NalSource(Dictionary<string, string> o) => o.TryGetValue("nal-csv", out var csv)
@@ -177,7 +219,7 @@ public static class Program
         : OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.User) is { Length: > 0 } u ? u
         : null;
 
-    private static readonly HashSet<string> Known = ["counties", "nal-csv", "bridge-json", "out", "snapshots", "as-of", "max"];
+    private static readonly HashSet<string> Known = ["counties", "nal-csv", "bridge-json", "out", "snapshots", "records", "fetch", "as-of", "max"];
 
     internal static Dictionary<string, string> ParseOptions(string[] args)
     {

@@ -58,9 +58,9 @@ active listings, so v0 looks for **stale active listings**: long days on market 
 as-is / investor wording in the remarks. Each listing is joined to the DOR roll (`FloridaPropertyUpdate`, CO_NO 27 for Escambia, 67 for Santa Rosa) by
 parcel number (address + ZIP as a fallback) to add owner signals (absentee, no homestead), and valued from at least
 three qualified DOR sales of similar homes in the last 24 months (same subdivision or condo building first, then the ZIP and the
-county, limited to homes assessed at a similar value per square foot). Every deal carries two
-flags: it is listed with another brokerage, so offers go agent-to-agent, and liens and taxes are not loaded yet, so a
-title search comes before any offer. All weights and offer constants are placeholders until the Phase 3 backtest.
+county, limited to homes assessed at a similar value per square foot). Every listed deal is
+flagged as listed with another brokerage, so offers go agent-to-agent, and every deal says which back-tax records were
+checked and that a title search comes before any offer. All weights and offer constants are placeholders until the Phase 3 backtest.
 
 ```powershell
 dotnet publish src/AisDealFinder -c Release -r win-x64 --self-contained false -o C:\ais\deal-sync\bin
@@ -76,6 +76,28 @@ C:\ais\deal-sync\bin\AisDealFinder.exe run
 # Weekly: finder then publisher in one task
 .\scripts\install-task.ps1 -RunAs "AIS\svc-dealsync" -Day Monday -At "06:15" -RunFinder
 ```
+
+### County records (back taxes and foreclosures)
+
+Homes under pressure are added to the same shortlist, listed or not. A listed home keeps its listing rules; one that isn't
+listed becomes an off-market deal, placed on the map by the Florida Department of Revenue's statewide parcel service.
+
+| Record | Escambia | Santa Rosa |
+|---|---|---|
+| Upcoming tax deed sales | Read weekly from the Clerk's public pages (about 7 pages, 2 seconds apart) | File |
+| Tax certificates, unpaid accounts | File from the Tax Collector | File from the Tax Collector |
+| Lis pendens, foreclosure sales | File from the Clerk | File from the Clerk |
+
+"File" means: ask the office for it (public records request), save it as CSV in `C:\ais\deal-sync\records\`, and name it
+`{county}-{kind}-{yyyy-MM-dd}.csv`. County is `escambia` or `santa-rosa`; kind is `tax-deed-sales`, `certificates`, `unpaid-taxes`,
+`lis-pendens` or `foreclosure-sales`. Common column names are recognized; a file that isn't gets a warning listing its columns.
+
+Why files: the terms of the tax portal (Grant Street Group) and of RealAuction bar automated reading. Don't add a scraper for either.
+
+- A home is a lead when it has a tax deed sale or application, two or more late tax years, a lis pendens in the last 18 months, or a foreclosure sale ahead.
+- Taxes and judgments are subtracted from the offer. On a homestead, half the assessed value is taken off the tax deed opening bid first, because the law adds it.
+- Lis pendens usually carry names, not parcels. A name counts only when exactly one home owner has it, companies never match, and the deal is flagged and held.
+- Tax deed lists over 14 days old, foreclosure sale lists over 45 and tax files over 120 are ignored. Lis pendens files add up; a release drops its case.
 
 `AisDealFinder.exe backtest` hides each recent sale, estimates it from the others and reports the error. Run it after any
 change to the valuation.
@@ -99,6 +121,6 @@ DEALDESK_TEST_DATABASE_URL=postgres://user:pass@localhost:5432/dd_test dotnet te
 
 Integration tests work inside made-up counties with unique parcel IDs, so they never touch other rows.
 
-## Not in v1
+## Not yet
 
-The county distress loaders (tax certificates, lis pendens, probate, code cases), off-market parcels (needs FDOR parcel geometry), outreach.
+Probate, code cases, mortgages and other liens, outreach.
