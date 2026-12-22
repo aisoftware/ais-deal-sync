@@ -57,7 +57,8 @@ Builds the weekly Escambia and Santa Rosa shortlist so there is something real t
 active listings, so v0 looks for **stale active listings**: long days on market against the ZIP norm, price cuts, or
 as-is / investor wording in the remarks. Each listing is joined to the DOR roll (`FloridaPropertyUpdate`, CO_NO 27 for Escambia, 67 for Santa Rosa) by
 parcel number (address + ZIP as a fallback) to add owner signals (absentee, no homestead), and valued from at least
-three qualified DOR sales of similar homes in the last 24 months (ZIP first, then countywide). Every deal carries two
+three qualified DOR sales of similar homes in the last 24 months (same subdivision or condo building first, then the ZIP and the
+county, limited to homes assessed at a similar value per square foot). Every deal carries two
 flags: it is listed with another brokerage, so offers go agent-to-agent, and liens and taxes are not loaded yet, so a
 title search comes before any offer. All weights and offer constants are placeholders until the Phase 3 backtest.
 
@@ -75,6 +76,9 @@ C:\ais\deal-sync\bin\AisDealFinder.exe run
 # Weekly: finder then publisher in one task
 .\scripts\install-task.ps1 -RunAs "AIS\svc-dealsync" -Day Monday -At "06:15" -RunFinder
 ```
+
+`AisDealFinder.exe backtest` hides each recent sale, estimates it from the others and reports the error. Run it after any
+change to the valuation.
 
 `--counties "Escambia"` limits a run. A county with no parcels in the roll, or no matches, is skipped with a warning and
 left out of the run's scope, so its deals in DealDesk aren't flagged as missing.

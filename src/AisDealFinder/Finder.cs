@@ -22,6 +22,10 @@ public static class FinderConstants
     public const decimal PriceCutShare = 0.05m;
     public const int CompMonths = 24;
     public const decimal CompSizeBand = 0.25m;
+    /// <summary>Outside the neighborhood, a comp's assessed value per sq ft must be within 25% of the subject's.</summary>
+    public const decimal AssessedBand = 0.25m;
+    /// <summary>An estimate this many times the asking price is more likely a bad estimate than a bargain.</summary>
+    public const decimal SuspectValueToList = 2m;
 
     public const int WeightLongDom = 12, WeightPriceCuts = 8, WeightRemarks = 15, WeightAbsentee = 10, WeightNoHomestead = 5;
     public const int MultiSignalBonus = 10;
@@ -166,7 +170,9 @@ public static partial class Finder
             if (!parcel.Homestead)
                 signals.Add(Signal("no_homestead", "FL DOR NAL exemptions", rollDate, "No homestead exemption", FinderConstants.WeightNoHomestead));
 
-            var sqft = parcel.LivingSqft ?? (l.LivingArea is > 0 ? (int)l.LivingArea.Value : null);
+            var listed = l.LivingArea is > 0 ? (int)l.LivingArea.Value : (int?)null;
+            // Some roll areas include space that isn't heated. When the MLS figure is much smaller, use it: it values the home lower.
+            var sqft = parcel.LivingSqft is { } rollSqft && !(listed is > 300 && rollSqft > listed * 1.25m) ? rollSqft : listed;
             var yearBuilt = parcel.YearBuilt ?? l.YearBuilt;
             var valuation = comps.Value(parcel, sqft, yearBuilt);
             if (valuation is null || sqft is null) { report.NoValuation++; continue; }
@@ -186,7 +192,7 @@ public static partial class Finder
             else exit = "flip";
 
             var stack = Math.Min(100m, signals.Sum(s => s.Weight) + (frictionCount >= 2 ? FinderConstants.MultiSignalBonus : 0));
-            var confidence = Math.Min(0.9m, 0.5m + 0.06m * Math.Min(valuation.Value.Count, 6) - (valuation.Value.Widened ? 0.1m : 0));
+            var confidence = Math.Min(0.9m, 0.5m + 0.06m * Math.Min(valuation.Value.Count, 6) - valuation.Value.Area switch { CompArea.Neighborhood => 0m, CompArea.Zip => 0.05m, _ => 0.1m });
 
             deals.Add(new DealInput
             {
@@ -225,7 +231,14 @@ public static partial class Finder
                 [
                     ListedFlag,
                     EncumbranceFlag,
-                    .. (valuation.Value.Widened ? new[] { "Few nearby sales: comps widened to countywide similar homes" } : []),
+                    .. valuation.Value.Area switch
+                    {
+                        CompArea.Neighborhood => Array.Empty<string>(),
+                        CompArea.Zip => ["Too few sales in this building or subdivision: value comes from similar homes in the ZIP"],
+                        _ => ["Few nearby sales: comps widened to countywide similar homes"],
+                    },
+                    .. (listPrice > 0 && arv >= listPrice * FinderConstants.SuspectValueToList
+                        ? new[] { $"Value is {arv / listPrice:0.0} times the asking price: check the sales yourself before relying on it" } : []),
                 ],
                 Signals = signals,
             });
@@ -329,6 +342,8 @@ public static partial class Finder
         ("fixer", Rx(@"\bfixer(\s+upper)?\b")), ("needs work", Rx(@"\bneeds\s+(a\s+lot\s+of\s+|some\s+)?work\b")),
         ("TLC", Rx(@"\btlc\b")), ("cash only", Rx(@"\bcash\s+(only|buyers?\s+only)\b")), ("tear down", Rx(@"\btear[\s-]?down\b")),
         ("fire damage", Rx(@"\bfire\s+damage")), ("water damage", Rx(@"\bwater\s+damage")), ("foundation issues", Rx(@"\bfoundation\s+(issue|problem|repair)")),
+        ("gutted", Rx(@"\bgutted\b")), ("rehab", Rx(@"\b(needs?|total|full|complete)\s+(a\s+)?(total\s+|full\s+|complete\s+)?rehab\b")),
+        ("calling all investors", Rx(@"\bcalling\s+all\s+investors?\b")), ("investor alert", Rx(@"\binvestor\s+alert\b")),
         ("estate sale", Rx(@"\bestate\s+sale\b")), ("bring all offers", Rx(@"\bbring\s+(all\s+)?offers\b")),
     ];
 
@@ -372,32 +387,121 @@ public static partial class Finder
     [GeneratedRegex("[^A-Z0-9# ]")] private static partial Regex NonAlnumSpace();
 }
 
-/// <summary>Comparable sales from the DOR roll: qualified, improved, recent, same property type.</summary>
-internal sealed class CompIndex(IReadOnlyList<NalParcel> residential, DateOnly asOf)
-{
-    private readonly List<(NalParcel Parcel, NalSale Sale, decimal PerSqft)> _sales = residential
-        .Where(p => p.LivingSqft is > 300)
-        .SelectMany(p => p.Sales
-            .Where(s => s.IsQualifiedImproved && s.Date > asOf.AddMonths(-FinderConstants.CompMonths) && s.Date <= asOf)
-            .Select(s => (p, s, s.Price / p.LivingSqft!.Value)))
-        .Where(x => x.Item3 is > 20 and < 2000)
-        .ToList();
+/// <summary>Where a home's comparable sales came from, closest first.</summary>
+public enum CompArea { Neighborhood, Zip, County }
 
-    public (decimal PricePerSqft, int Count, bool Widened)? Value(NalParcel subject, int? sqft, int? yearBuilt)
+/// <summary>
+/// Comparable sales from the DOR roll: qualified, improved, recent, same property type and similar size.
+/// Tried in order: the same subdivision or condo building; then the ZIP; then the county with a similar age. Outside the
+/// neighborhood, only homes the county assesses at a similar value per square foot count, so a bayside condo isn't
+/// priced from Gulf-front ones.
+/// </summary>
+internal sealed class CompIndex
+{
+    private sealed record Comp(NalParcel Parcel, NalSale Sale, decimal PerSqft);
+
+    private readonly List<Comp> _all;
+    private readonly ILookup<string, Comp> _byNeighborhood;
+    private readonly ILookup<string, Comp> _byZip;
+
+    public CompIndex(IReadOnlyList<NalParcel> residential, DateOnly asOf)
+    {
+        _all = residential
+            .Where(p => p.LivingSqft is > 300)
+            .SelectMany(p => p.Sales
+                .Where(s => s.IsQualifiedImproved && s.Date > asOf.AddMonths(-FinderConstants.CompMonths) && s.Date <= asOf)
+                .Select(s => new Comp(p, s, s.Price / p.LivingSqft!.Value)))
+            .Where(c => c.PerSqft is > 20 and < 2000)
+            .ToList();
+        _byNeighborhood = _all.ToLookup(c => Neighborhood(c.Parcel.ParcelId));
+        _byZip = _all.ToLookup(c => c.Parcel.SitusZip);
+    }
+
+    /// <summary>
+    /// Section, township, range and subdivision: the first ten characters of an Escambia or Santa Rosa parcel number.
+    /// Units in one condo building share them.
+    /// </summary>
+    internal static string Neighborhood(string parcelId)
+    {
+        var id = Finder.NormalizeParcel(parcelId);
+        return id.Length > 10 ? id[..10] : id;
+    }
+
+    public (decimal PricePerSqft, int Count, CompArea Area)? Value(NalParcel subject, int? sqft, int? yearBuilt)
     {
         if (sqft is not > 300) return null;
-        var lo = sqft.Value * (1 - FinderConstants.CompSizeBand);
-        var hi = sqft.Value * (1 + FinderConstants.CompSizeBand);
-        bool Similar((NalParcel Parcel, NalSale Sale, decimal PerSqft) c) =>
-            c.Parcel.ParcelId != subject.ParcelId && c.Parcel.DorUseCode == subject.DorUseCode &&
-            c.Parcel.LivingSqft >= lo && c.Parcel.LivingSqft <= hi;
+        var near = Similar(_byNeighborhood[Neighborhood(subject.ParcelId)], subject, sqft.Value).ToList();
+        if (near.Count >= 3) return (Median(near), near.Count, CompArea.Neighborhood);
 
-        var local = _sales.Where(c => Similar(c) && c.Parcel.SitusZip == subject.SitusZip).ToList();
-        if (local.Count >= 3) return (Finder.Median(local.Select(c => c.PerSqft)), local.Count, false);
+        var zip = Similar(_byZip[subject.SitusZip], subject, sqft.Value).Where(c => SameLevel(c.Parcel, subject)).ToList();
+        if (zip.Count >= 3) return (Median(zip), zip.Count, CompArea.Zip);
 
-        var wide = _sales.Where(c => Similar(c) &&
+        var wide = Similar(_all, subject, sqft.Value).Where(c => SameLevel(c.Parcel, subject) &&
             (yearBuilt is null || c.Parcel.YearBuilt is null || Math.Abs(c.Parcel.YearBuilt.Value - yearBuilt.Value) <= 15)).ToList();
         // Under three comps the publisher would only hold the deal, so leave it out and count it as unvalued.
-        return wide.Count >= 3 ? (Finder.Median(wide.Select(c => c.PerSqft)), wide.Count, true) : null;
+        return wide.Count >= 3 ? (Median(wide), wide.Count, CompArea.County) : null;
+    }
+
+    /// <summary>The first method, kept only so the backtest can show whether the current one is better.</summary>
+    internal decimal? WholeZipValue(NalParcel subject, int sqft)
+    {
+        var zip = Similar(_byZip[subject.SitusZip], subject, sqft).ToList();
+        return zip.Count >= 3 ? Median(zip) : null;
+    }
+
+    private static IEnumerable<Comp> Similar(IEnumerable<Comp> comps, NalParcel subject, int sqft)
+    {
+        var lo = sqft * (1 - FinderConstants.CompSizeBand);
+        var hi = sqft * (1 + FinderConstants.CompSizeBand);
+        return comps.Where(c => c.Parcel.ParcelId != subject.ParcelId && c.Parcel.DorUseCode == subject.DorUseCode &&
+                                c.Parcel.LivingSqft >= lo && c.Parcel.LivingSqft <= hi);
+    }
+
+    private static bool SameLevel(NalParcel a, NalParcel b)
+    {
+        if (a.JustValue is not > 0 || b.JustValue is not > 0 || a.LivingSqft is not > 0 || b.LivingSqft is not > 0) return false;
+        var ratio = a.JustValue.Value / a.LivingSqft.Value / (b.JustValue.Value / b.LivingSqft.Value);
+        return ratio >= 1 - FinderConstants.AssessedBand && ratio <= 1 + FinderConstants.AssessedBand;
+    }
+
+    private static decimal Median(List<Comp> c) => Finder.Median(c.Select(x => x.PerSqft));
+}
+
+/// <summary>
+/// Checks the valuation against homes that really sold: hide each sale, estimate it from the others, compare.
+/// Uses sales from the roll year on, because the county set its values before them.
+/// </summary>
+public static class Backtest
+{
+    public sealed record Line(string Method, int Homes, decimal MedianError, decimal Within20, decimal Over50High);
+
+    public static List<Line> Run(IReadOnlyList<NalParcel> roll, DateOnly asOf)
+    {
+        var homes = roll.Where(p => p.IsResidential).ToList();
+        var comps = new CompIndex(homes, asOf);
+        var results = new Dictionary<string, List<decimal>>();
+        void Add(string method, decimal estimate, decimal actual)
+        {
+            if (!results.TryGetValue(method, out var l)) results[method] = l = [];
+            l.Add(estimate / actual - 1);
+        }
+        foreach (var p in homes)
+        {
+            if (p.LivingSqft is not > 300) continue;
+            var sale = p.Sales.Where(s => s.IsQualifiedImproved && s.Date.Year >= p.AssessmentYear && s.Date <= asOf &&
+                                          s.Price / p.LivingSqft.Value is > 20 and < 2000).MaxBy(s => s.Date);
+            if (sale is null) continue;
+            // Both methods are scored on the same homes, so the comparison is fair.
+            if (comps.Value(p, p.LivingSqft, p.YearBuilt) is not { } now || comps.WholeZipValue(p, p.LivingSqft.Value) is not { } old) continue;
+            Add("Before (whole ZIP)", old * p.LivingSqft.Value, sale.Price);
+            Add("Now (all)", now.PricePerSqft * p.LivingSqft.Value, sale.Price);
+            Add($"  Now, comps from {now.Area}", now.PricePerSqft * p.LivingSqft.Value, sale.Price);
+        }
+        return results.OrderBy(r => r.Key.StartsWith("Before", StringComparison.Ordinal) ? 0 : r.Key.StartsWith("Now", StringComparison.Ordinal) ? 1 : 2)
+            .ThenBy(r => r.Key, StringComparer.Ordinal)
+            .Select(r => new Line(r.Key, r.Value.Count, Finder.Median(r.Value.Select(Math.Abs)),
+                (decimal)r.Value.Count(e => Math.Abs(e) <= 0.20m) / r.Value.Count,
+                (decimal)r.Value.Count(e => e > 0.50m) / r.Value.Count))
+            .ToList();
     }
 }

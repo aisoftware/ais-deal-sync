@@ -210,6 +210,36 @@ public class FinderTests
     }
 
     [Fact]
+    public void A_condo_is_valued_from_its_own_building_not_the_beachfront()
+    {
+        NalParcel Condo(string id, decimal just, decimal? sold = null) =>
+            Parcel(id, "1 BAY DR", 700, use: "4", sales: sold is { } p ? [Sold(p)] : []) with { JustValue = just };
+        var roll = new List<NalParcel> { Condo("502S305085703001", 105000) };
+        roll.AddRange(Enumerable.Range(1, 3).Select(i => Condo($"502S30508570{i + 3}001", 105000, 70000)));   // same building
+        roll.AddRange(Enumerable.Range(1, 20).Select(i => Condo($"353S3210{i:D2}100001", 300000, 350000)));   // Gulf front, same ZIP
+        var v = new CompIndex(roll, AsOf).Value(roll[0], 700, 1985);
+        Assert.Equal((100m, 3, CompArea.Neighborhood), v);
+    }
+
+    [Fact]
+    public void Zip_comps_must_be_assessed_at_a_similar_level()
+    {
+        var subject = Parcel("AAAAAAAAAA000001", "1 A ST", 1200) with { JustValue = 120000 };
+        var roll = new List<NalParcel> { subject };
+        roll.AddRange(Enumerable.Range(1, 3).Select(i => Parcel($"BBBBBBBB{i:D2}000001", "2 B ST", 1200, sales: Sold(144000)) with { JustValue = 125000 }));
+        roll.AddRange(Enumerable.Range(1, 9).Select(i => Parcel($"CCCCCCCC{i:D2}000001", "3 C ST", 1200, sales: Sold(600000)) with { JustValue = 500000 }));
+        Assert.Equal((120m, 3, CompArea.Zip), new CompIndex(roll, AsOf).Value(subject, 1200, 1985));
+    }
+
+    [Fact]
+    public void Backtest_scores_both_methods_on_the_same_homes()
+    {
+        var lines = Backtest.Run(CompsAt150(), AsOf);
+        Assert.Equal(["Before (whole ZIP)", "Now (all)", "  Now, comps from Neighborhood"], lines.Select(l => l.Method));
+        Assert.All(lines, l => Assert.Equal((5, 0m, 1m), (l.Homes, l.MedianError, l.Within20)));
+    }
+
+    [Fact]
     public void Counties_combine_into_one_valid_run()
     {
         var roll = CompsAt150();
@@ -235,6 +265,9 @@ public class FinderTests
     [Theory]
     [InlineData("Charming home, sold as is", "heavy")]
     [InlineData("Handyman special with TLC", "heavy")]
+    [InlineData("The interior has been gutted", "heavy")]
+    [InlineData("Ready for a total rehab", "heavy")]
+    [InlineData("Freshly rehabbed kitchen", null)]
     [InlineData("Needs updating but great bones", "moderate")]
     [InlineData("Move-in ready, new roof", null)]
     [InlineData("Basis of the price is the market", null)]

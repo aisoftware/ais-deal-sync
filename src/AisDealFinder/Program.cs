@@ -14,6 +14,7 @@ public static class Program
 
         Usage:
           AisDealFinder run [options]
+          AisDealFinder backtest [--counties <list>] [--nal-csv <path>]   Check the values against homes that sold
 
         Sources (defaults read from environment variables):
           --counties <list>       Counties to screen (default "Escambia,Santa Rosa")
@@ -38,7 +39,7 @@ public static class Program
             Console.WriteLine(Usage);
             return args.Length == 0 ? 1 : 0;
         }
-        if (args[0] != "run")
+        if (args[0] is not ("run" or "backtest"))
         {
             Console.Error.WriteLine($"Unknown command '{args[0]}'.\n\n{Usage}");
             return 1;
@@ -50,7 +51,7 @@ public static class Program
 
         try
         {
-            return await RunAsync(opts, CancellationToken.None);
+            return args[0] == "run" ? await RunAsync(opts, CancellationToken.None) : await BacktestAsync(opts, CancellationToken.None);
         }
         catch (ConfigException ex)
         {
@@ -79,11 +80,7 @@ public static class Program
         var outDir = o.GetValueOrDefault("out", @"C:\ais\deal-sync\inbox");
         var snapDir = o.GetValueOrDefault("snapshots", @"C:\ais\deal-sync\snapshots");
 
-        INalSource nal = o.TryGetValue("nal-csv", out var csv)
-            ? new CsvNalSource(csv)
-            : new SqlServerNalSource(
-                Env("AIS_SQL_CONNECTION") ?? throw new ConfigException("AIS_SQL_CONNECTION is not set (or pass --nal-csv)."),
-                Env("AIS_NAL_TABLE") ?? "dbo.FloridaPropertyUpdate");
+        var nal = NalSource(o);
 
         IReadOnlyList<BridgeListing> listings;
         if (o.TryGetValue("bridge-json", out var snap))
@@ -149,6 +146,27 @@ public static class Program
         await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(shortlist, WriteOptions), ct);
         File.Move(temp, final, overwrite: true);
         Console.WriteLine($"Wrote {shortlist.Deals.Count} deals to {final}");
+        return 0;
+    }
+
+    private static INalSource NalSource(Dictionary<string, string> o) => o.TryGetValue("nal-csv", out var csv)
+        ? new CsvNalSource(csv)
+        : new SqlServerNalSource(
+            Env("AIS_SQL_CONNECTION") ?? throw new ConfigException("AIS_SQL_CONNECTION is not set (or pass --nal-csv)."),
+            Env("AIS_NAL_TABLE") ?? "dbo.FloridaPropertyUpdate");
+
+    private static async Task<int> BacktestAsync(Dictionary<string, string> o, CancellationToken ct)
+    {
+        var asOf = o.TryGetValue("as-of", out var a)
+            ? DateOnly.ParseExact(a, "yyyy-MM-dd", CultureInfo.InvariantCulture) : DateOnly.FromDateTime(DateTime.Now);
+        var nal = NalSource(o);
+        foreach (var county in County.Parse(o.GetValueOrDefault("counties", "Escambia,Santa Rosa")))
+        {
+            var lines = Backtest.Run(await nal.LoadAsync(county.Code, ct), asOf);
+            Console.WriteLine($"{county.Name}{(lines.Count == 0 ? ": no sales to test against." : "")}");
+            foreach (var l in lines)
+                Console.WriteLine($"  {l.Method,-32} {l.Homes,6} sold homes | typical error {l.MedianError:P0} | within 20% {l.Within20:P0} | over 50% too high {l.Over50High:P0}");
+        }
         return 0;
     }
 
