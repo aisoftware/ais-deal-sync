@@ -23,7 +23,7 @@
       "type": "object",
       "required": ["countyCode", "parcelId", "reason"],
       "properties": {
-        "countyCode": { "type": "integer", "minimum": 1, "maximum": 67 },
+        "countyCode": { "type": "integer", "minimum": 11, "maximum": 77 },
         "parcelId": { "type": "string" },
         "reason": { "type": "string" }
       }
@@ -49,7 +49,7 @@
                    "repairTier", "repairs", "encumbrances", "holdingCosts", "insuranceCarry", "mao", "contractPrice",
                    "wholesaleFee", "exit", "signals"],
       "properties": {
-        "countyCode": { "type": "integer", "minimum": 1, "maximum": 67 },
+        "countyCode": { "type": "integer", "minimum": 11, "maximum": 77 },
         "parcelId": { "type": "string", "minLength": 1 },
         "county": { "type": "string" },
         "wave": { "enum": [1, 2, 3] },

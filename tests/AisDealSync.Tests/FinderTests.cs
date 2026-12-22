@@ -161,6 +161,45 @@ public class FinderTests
     }
 
     [Theory]
+    [InlineData("Santa Rosa")]
+    [InlineData("SantaRosa")]
+    [InlineData("Santa Rosa County")]
+    public void Santa_rosa_is_screened_against_its_own_roll(string mlsCounty)
+    {
+        var roll = CompsAt150().Select(p => p with { CountyCode = 67 }).ToList();
+        roll.Add(Parcel("SUBJ00000000010", "518 MAIN ST", 1200) with { CountyCode = 67 });
+        var l = Listing("SUBJ00000000010", 40000, dom: 400) with { CountyOrParish = mlsCounty };
+        var (s, _) = Finder.Build(roll, [l], new FinderOptions(AsOf, 250, "Santa Rosa", 67));
+        var d = Assert.Single(s.Deals);
+        Assert.Equal("fl-67-SUBJ00000000010", d.DealId);
+        Assert.Equal("Santa Rosa", d.County);
+        Assert.Equal("santa-rosa-listings-2026-12-21", s.RunKey);
+    }
+
+    [Fact]
+    public void Counties_combine_into_one_valid_run()
+    {
+        var roll = CompsAt150();
+        roll.Add(Parcel("SUBJ00000000011", "520 MAIN ST", 1200));
+        var l = Listing("SUBJ00000000011", 40000, dom: 400);
+        var (esc, _) = Finder.Build(roll, [l with { CountyOrParish = "Escambia" }], new FinderOptions(AsOf));
+        var (sr, _) = Finder.Build(roll.Select(p => p with { CountyCode = 67 }).ToList(),
+            [l with { CountyOrParish = "Santa Rosa" }], new FinderOptions(AsOf, 250, "Santa Rosa", 67));
+        var both = Finder.Combine([esc, sr], AsOf);
+        Assert.Equal("escambia-santa-rosa-listings-2026-12-21", both.RunKey);
+        Assert.Equal(["Escambia", "Santa Rosa"], both.Scope.Counties);
+        Assert.Equal(2, both.Deals.Count);   // same parcel number, different county: two deals
+        Assert.True(Validator.Validate(both) is { EnvelopeOk: true, Refused: false, Rejected.Count: 0 });
+    }
+
+    [Fact]
+    public void County_list_is_parsed_and_unknown_names_are_refused()
+    {
+        Assert.Equal([27, 67], County.Parse("escambia, Santa Rosa").Select(c => c.Code));
+        Assert.Throws<FormatException>(() => County.Parse("Escambia,Mobile"));
+    }
+
+    [Theory]
     [InlineData("Charming home, sold as is", "heavy")]
     [InlineData("Handyman special with TLC", "heavy")]
     [InlineData("Needs updating but great bones", "moderate")]

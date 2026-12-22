@@ -53,9 +53,9 @@ leaves the file in `inbox\` so the task's retries pick it up. Logs are never del
 
 ## Deal-finder v0 (`AisDealFinder`)
 
-Builds the weekly Escambia shortlist so there is something real to publish. Bridge (dataset `pensacola`) only carries
+Builds the weekly Escambia and Santa Rosa shortlist so there is something real to publish. Bridge (dataset `pensacola`) only carries
 active listings, so v0 looks for **stale active listings**: long days on market against the ZIP norm, price cuts, or
-as-is / investor wording in the remarks. Each listing is joined to the DOR roll (`FloridaPropertyUpdate`, CO_NO 27) by
+as-is / investor wording in the remarks. Each listing is joined to the DOR roll (`FloridaPropertyUpdate`, CO_NO 27 for Escambia, 67 for Santa Rosa) by
 parcel number (address + ZIP as a fallback) to add owner signals (absentee, no homestead), and valued from at least
 three qualified DOR sales of similar homes in the last 24 months (ZIP first, then countywide). Every deal carries two
 flags: it is listed with another brokerage, so offers go agent-to-agent, and liens and taxes are not loaded yet, so a
@@ -69,12 +69,15 @@ dotnet publish src/AisDealFinder -c Release -r win-x64 --self-contained false -o
 [Environment]::SetEnvironmentVariable("BRIDGE_ACCESS_TOKEN", "<server token>", "User")
 # Optional: AIS_NAL_TABLE (default dbo.FloridaPropertyUpdate), BRIDGE_DATASET (default pensacola)
 
-# One run by hand: writes inbox\escambia-listings-<date>.json and snapshots\bridge-active-<date>.json
+# One run by hand: writes inbox\escambia-santa-rosa-listings-<date>.json and snapshots\bridge-active-<date>.json
 C:\ais\deal-sync\bin\AisDealFinder.exe run
 
 # Weekly: finder then publisher in one task
 .\scripts\install-task.ps1 -RunAs "AIS\svc-dealsync" -Day Monday -At "06:15" -RunFinder
 ```
+
+`--counties "Escambia"` limits a run. A county with no parcels in the roll, or no matches, is skipped with a warning and
+left out of the run's scope, so its deals in DealDesk aren't flagged as missing.
 
 `--nal-csv` and `--bridge-json` run it from files instead of SQL Server and the API. The weekly Bridge snapshots are
 kept so a later version can spot listings that disappear without selling (expired or withdrawn).

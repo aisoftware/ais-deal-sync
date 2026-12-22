@@ -10,18 +10,19 @@ namespace AisDealFinder;
 public static class Program
 {
     private const string Usage = """
-        AisDealFinder v0: Escambia stale-listing shortlist for DealDesk
+        AisDealFinder v0: stale-listing shortlist for DealDesk (Escambia and Santa Rosa)
 
         Usage:
           AisDealFinder run [options]
 
         Sources (defaults read from environment variables):
+          --counties <list>       Counties to screen (default "Escambia,Santa Rosa")
           --nal-csv <path>        Read the DOR roll from a CSV export instead of SQL Server
           --bridge-json <path>    Read listings from a saved snapshot instead of the Bridge API
           --out <folder>          Where the shortlist goes (default C:\ais\deal-sync\inbox)
           --snapshots <folder>    Where weekly Bridge snapshots go (default C:\ais\deal-sync\snapshots)
           --as-of <yyyy-MM-dd>    Run date (default today)
-          --max <n>               Most deals to include (default 250)
+          --max <n>               Most deals to include per county (default 250)
 
         Environment:
           AIS_SQL_CONNECTION      SQL Server connection string for the DOR roll
@@ -74,6 +75,7 @@ public static class Program
             ? DateOnly.ParseExact(a, "yyyy-MM-dd", CultureInfo.InvariantCulture)
             : DateOnly.FromDateTime(DateTime.Now);
         var max = o.TryGetValue("max", out var m) ? int.Parse(m, CultureInfo.InvariantCulture) : 250;
+        var counties = County.Parse(o.GetValueOrDefault("counties", "Escambia,Santa Rosa"));
         var outDir = o.GetValueOrDefault("out", @"C:\ais\deal-sync\inbox");
         var snapDir = o.GetValueOrDefault("snapshots", @"C:\ais\deal-sync\snapshots");
 
@@ -97,16 +99,39 @@ public static class Program
             Console.WriteLine($"Saved {listings.Count} active listings to {saved}");
         }
 
-        var roll = await nal.LoadAsync(27, ct);
-        Console.WriteLine($"Loaded {roll.Count} Escambia parcels from the DOR roll and {listings.Count} listings.");
-
-        var (shortlist, report) = Finder.Build(roll, listings, new FinderOptions(asOf, max));
-        Console.WriteLine(
-            $"Listings {report.ActiveListings}, residential active {report.Residential}, other counties {report.OtherCounty}, " +
-            $"matched to a parcel {report.Matched} (no match {report.NoParcelMatch}), no coordinates {report.NoCoordinates}, " +
-            $"no friction {report.NoFriction}, no comps {report.NoValuation}, duplicates merged {report.DuplicateParcel}, " +
-            $"priced above an investor offer {report.Matched - report.NoCoordinates - report.NoFriction - report.NoValuation - report.DuplicateParcel - report.Shortlisted}, " +
-            $"shortlisted {report.Shortlisted}.");
+        Console.WriteLine($"Loaded {listings.Count} listings.");
+        var parts = new List<Shortlist>();
+        foreach (var county in counties)
+        {
+            var roll = await nal.LoadAsync(county.Code, ct);
+            if (roll.Count == 0)
+            {
+                // Left out of the run's scope, so its existing deals aren't flagged as missing.
+                Console.WriteLine($"WARNING: {county.Name} skipped. The DOR roll has no parcels for county number {county.Code}.");
+                continue;
+            }
+            var (part, r) = Finder.Build(roll, listings, new FinderOptions(asOf, max, county.Name, county.Code));
+            var inCounty = r.Matched + r.NoParcelMatch;
+            if (inCounty == 0 || r.Matched == 0)
+            {
+                Console.WriteLine($"WARNING: {county.Name} skipped. {inCounty} listings, none matched to its {roll.Count} parcels.");
+                continue;
+            }
+            Console.WriteLine(
+                $"{county.Name}: {roll.Count} parcels, {inCounty} active homes, matched {r.Matched} ({(double)r.Matched / inCounty:P0}), " +
+                $"no coordinates {r.NoCoordinates}, no friction {r.NoFriction}, no comps {r.NoValuation}, duplicates merged {r.DuplicateParcel}, " +
+                $"priced above an investor offer {r.Matched - r.NoCoordinates - r.NoFriction - r.NoValuation - r.DuplicateParcel - r.Shortlisted}, " +
+                $"shortlisted {r.Shortlisted}.");
+            if (r.Matched < inCounty / 2)
+                Console.WriteLine($"WARNING: under half of {county.Name}'s listings matched a parcel. Its MLS parcel numbers may use another format.");
+            parts.Add(part);
+        }
+        if (parts.Count == 0)
+        {
+            Console.Error.WriteLine("No county could be screened, so no shortlist was written.");
+            return 1;
+        }
+        var shortlist = Finder.Combine(parts, asOf);
 
         var check = Validator.Validate(shortlist);
         foreach (var issue in check.Rejected) Console.WriteLine($"  invalid {issue.DealId}: {issue.Reason}");
@@ -133,7 +158,7 @@ public static class Program
         : OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.User) is { Length: > 0 } u ? u
         : null;
 
-    private static readonly HashSet<string> Known = ["nal-csv", "bridge-json", "out", "snapshots", "as-of", "max"];
+    private static readonly HashSet<string> Known = ["counties", "nal-csv", "bridge-json", "out", "snapshots", "as-of", "max"];
 
     internal static Dictionary<string, string> ParseOptions(string[] args)
     {

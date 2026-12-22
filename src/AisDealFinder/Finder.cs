@@ -27,6 +27,32 @@ public static class FinderConstants
     public const int MultiSignalBonus = 10;
 }
 
+/// <summary>A county the finder can screen, with its Florida Department of Revenue county number.</summary>
+public sealed record County(string Name, int Code)
+{
+    public static readonly IReadOnlyList<County> Known = [new("Escambia", 27), new("Santa Rosa", 67)];
+
+    /// <summary>Reads a comma-separated list such as "Escambia,Santa Rosa".</summary>
+    public static List<County> Parse(string list)
+    {
+        var names = list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (names.Length == 0) throw new FormatException("--counties needs at least one county.");
+        return names.Select(n => Known.FirstOrDefault(c => SameName(c.Name, n))
+                ?? throw new FormatException($"Unknown county '{n}'. Supported: {string.Join(", ", Known.Select(c => c.Name))}."))
+            .Distinct().ToList();
+    }
+
+    /// <summary>True for "Santa Rosa", "SantaRosa" and "Santa Rosa County"; the MLS feed isn't consistent.</summary>
+    public bool Matches(string mlsCounty) => SameName(Name, mlsCounty);
+
+    private static bool SameName(string a, string b) => Key(a) == Key(b);
+    private static string Key(string s)
+    {
+        var k = new string(s.Where(char.IsLetter).ToArray()).ToUpperInvariant();
+        return k.EndsWith("COUNTY", StringComparison.Ordinal) ? k[..^6] : k;
+    }
+}
+
 public sealed record FinderOptions(DateOnly AsOf, int MaxDeals = 250, string CountyName = "Escambia", int CountyCode = 27);
 
 public sealed record FinderReport
@@ -44,7 +70,7 @@ public sealed record FinderReport
 }
 
 /// <summary>
-/// Deal-finder v0: active Escambia listings with market friction (long days on market, price cuts, as-is wording),
+/// Deal-finder v0: one county's active listings with market friction (long days on market, price cuts, as-is wording),
 /// enriched with owner signals from the DOR roll and valued from nearby qualified DOR sales.
 /// Output is a shortlist.v1 file that AisDealSync publishes to DealDesk.
 /// </summary>
@@ -84,9 +110,9 @@ public static partial class Finder
         var deals = new List<DealInput>();
         foreach (var l in active)
         {
-            // The PAR MLS covers neighbouring counties too; only listings outside Escambia are skipped here.
+            // The PAR MLS covers neighbouring counties too; each county is screened on its own pass.
             if (!string.IsNullOrWhiteSpace(l.CountyOrParish) &&
-                !l.CountyOrParish.Contains(o.CountyName, StringComparison.OrdinalIgnoreCase))
+                !new County(o.CountyName, o.CountyCode).Matches(l.CountyOrParish))
             { report.OtherCounty++; continue; }
             var parcel = Match(l, byParcel, byAddress);
             if (parcel is null) { report.NoParcelMatch++; continue; }
@@ -211,13 +237,32 @@ public static partial class Finder
         return (new Shortlist
         {
             Schema = Shortlist.SchemaId,
-            RunKey = $"{o.CountyName.ToLowerInvariant()}-listings-{o.AsOf:yyyy-MM-dd}",
+            RunKey = RunKeyFor([o.CountyName], o.AsOf),
             GeneratedAt = DateTimeOffset.UtcNow,
             Source = "AisDealFinder v0 (active listings + DOR roll)",
             Scope = new RunScope { Counties = [o.CountyName] },
             Complete = true,
             Deals = shortlist,
         }, report);
+    }
+
+    private static string RunKeyFor(IEnumerable<string> counties, DateOnly asOf) =>
+        $"{string.Join('-', counties.Select(c => c.ToLowerInvariant().Replace(' ', '-')))}-listings-{asOf:yyyy-MM-dd}";
+
+    /// <summary>
+    /// Joins the county passes into one shortlist, because the weekly script publishes one file. Only counties that were
+    /// actually screened may be passed in: the publisher flags missing deals in every county the scope names.
+    /// </summary>
+    public static Shortlist Combine(IReadOnlyList<Shortlist> parts, DateOnly asOf)
+    {
+        if (parts.Count == 0) throw new InvalidDataException("No county was screened.");
+        var counties = parts.SelectMany(p => p.Scope.Counties).ToList();
+        return parts[0] with
+        {
+            RunKey = RunKeyFor(counties, asOf),
+            Scope = new RunScope { Counties = counties },
+            Deals = parts.SelectMany(p => p.Deals).OrderByDescending(d => d.StackScore).ThenByDescending(d => d.Mao).ToList(),
+        };
     }
 
     // ------------------------------------------------------------------ matching

@@ -46,8 +46,8 @@ public static partial class Validator
         if (s.Scope.Counties.Count == 0) envelope.Add("scope.counties needs at least one county");
         foreach (var r in s.Resolved)
         {
-            if (r.CountyCode is < 1 or > 67 || string.IsNullOrWhiteSpace(r.ParcelId) || string.IsNullOrWhiteSpace(r.Reason))
-                envelope.Add($"resolution for '{r.ParcelId}' needs countyCode 1-67, parcelId and reason");
+            if (r.CountyCode is < 11 or > 77 || string.IsNullOrWhiteSpace(r.ParcelId) || string.IsNullOrWhiteSpace(r.Reason))
+                envelope.Add($"resolution for '{r.ParcelId}' needs countyCode 11-77, parcelId and reason");
         }
 
         var valid = new List<DealInput>();
@@ -72,7 +72,7 @@ public static partial class Validator
     /// <summary>First problem with a deal, or null when it is valid.</summary>
     public static string? DealProblem(DealInput d, IReadOnlyCollection<string> scopeCounties)
     {
-        if (d.CountyCode is < 1 or > 67) return "countyCode must be a Florida DOR county number (1-67)";
+        if (d.CountyCode is < 11 or > 77) return "countyCode must be a Florida DOR county number (11-77)";
         if (string.IsNullOrWhiteSpace(d.ParcelId)) return "parcelId is required";
         if (d.ParcelId.Trim().StartsWith("MOCK-", StringComparison.OrdinalIgnoreCase)) return "MOCK- parcels can't be published by a real run";
         if (string.IsNullOrWhiteSpace(d.County)) return "county is required";
