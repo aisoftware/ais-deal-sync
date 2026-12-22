@@ -28,13 +28,20 @@ $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $log   = Join-Path $logs "sync-$stamp.log"
 function Log([string]$m) { "$(Get-Date -Format s)  $m" | Tee-Object -FilePath $log -Append }
 
+# Runs a program and logs everything it prints. Windows PowerShell treats a program's error output as a script error,
+# so "Stop" is lifted here: the exit code decides what happens next, and the message still reaches the log.
+function Run([string]$program, [string[]]$arguments) {
+    $ErrorActionPreference = "Continue"
+    & $program @arguments 2>&1 | ForEach-Object { Log "$_" } | Out-Host
+}
+
 if (-not $env:DEALDESK_DATABASE_URL) { Log "DEALDESK_DATABASE_URL is not set for this account."; exit 3 }
 if (-not (Test-Path $exe)) { Log "Publisher not found at $exe. Run dotnet publish first (see README)."; exit 3 }
 
 if ($RunFinder) {
     if (-not (Test-Path $finder)) { Log "Finder not found at $finder. Run dotnet publish first (see README)."; exit 3 }
     Log "Building this week's shortlist"
-    & $finder run --out $inbox --snapshots $snapshots *>&1 | ForEach-Object { Log $_ }
+    Run $finder @("run", "--out", $inbox, "--snapshots", $snapshots)
     if ($LASTEXITCODE -ne 0) { Log "Finder failed (exit $LASTEXITCODE); nothing published."; exit 5 }
 }
 
@@ -45,7 +52,7 @@ if (-not $file) {
 }
 
 Log "Validating $($file.Name)"
-& $exe validate --input $file.FullName *>&1 | ForEach-Object { Log $_ }
+Run $exe @("validate", "--input", $file.FullName)
 if ($LASTEXITCODE -ne 0) {
     Move-Item $file.FullName (Join-Path $failed "$stamp-$($file.Name)")
     Log "Validation refused; moved to failed\."
@@ -53,7 +60,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Log "Publishing $($file.Name)"
-& $exe publish --input $file.FullName *>&1 | ForEach-Object { Log $_ }
+Run $exe @("publish", "--input", $file.FullName)
 $code = $LASTEXITCODE
 switch ($code) {
     0 { Move-Item $file.FullName (Join-Path $processed "$stamp-$($file.Name)"); Log "Done; moved to processed\." }

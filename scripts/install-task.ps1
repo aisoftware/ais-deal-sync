@@ -19,7 +19,10 @@ param(
 $ErrorActionPreference = "Stop"
 
 New-Item -ItemType Directory -Force -Path (Join-Path $Root "scripts") | Out-Null
-Copy-Item (Join-Path $PSScriptRoot "run-sync.ps1") (Join-Path $Root "scripts\run-sync.ps1") -Force
+$source = Join-Path $PSScriptRoot "run-sync.ps1"
+$target = Join-Path (Join-Path $Root "scripts") "run-sync.ps1"
+# Copying a file onto itself is an error, so skip it when this already runs from the installed folder.
+if ([IO.Path]::GetFullPath($source) -ne [IO.Path]::GetFullPath($target)) { Copy-Item $source $target -Force }
 
 $action  = New-ScheduledTaskAction -Execute "powershell.exe" `
            -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$Root\scripts\run-sync.ps1`" -Root `"$Root`"$(if ($RunFinder) { ' -RunFinder' })"
