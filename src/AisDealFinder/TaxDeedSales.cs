@@ -40,8 +40,36 @@ public sealed partial class TaxDeedSales(HttpClient http, TimeSpan pause)
         using var req = new HttpRequestMessage(HttpMethod.Get, Site + page);
         req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
         using var res = await http.SendAsync(req, ct);
+        // Cloudflare's way of asking for a person. A program shouldn't answer it.
+        if (res.Headers.Contains("cf-mitigated")) throw new HttpRequestException("the clerk's site asked for a browser check, which only a person can pass");
         if (!res.IsSuccessStatusCode) throw new HttpRequestException($"The clerk's site returned {(int)res.StatusCode} for {page}.");
         return await res.Content.ReadAsStringAsync(ct);
+    }
+
+    public const string PagesFolder = "clerk-pages";
+    private const int PageDays = 14;
+
+    /// <summary>
+    /// Sale pages a person saved from the browser, for when the site won't serve a program. Null when there are none.
+    /// If one sale date was saved twice, the newer copy counts. The list is only as fresh as its oldest page.
+    /// </summary>
+    internal static (DateOnly From, List<TaxDeedSale> Sales)? ReadSavedPages(string records, DateOnly asOf)
+    {
+        var folder = Path.Combine(records, PagesFolder);
+        if (!Directory.Exists(folder)) return null;
+        var newest = new Dictionary<DateOnly, (DateTime Saved, List<TaxDeedSale> Sales)>();
+        foreach (var path in Directory.GetFiles(folder).Where(f => Path.GetExtension(f).ToLowerInvariant() is ".html" or ".htm"))
+        {
+            var saved = File.GetLastWriteTime(path);
+            if (asOf.DayNumber - DateOnly.FromDateTime(saved).DayNumber > PageDays) continue;
+            List<TaxDeedSale> sales;
+            try { sales = ParseSales(File.ReadAllText(path)); }
+            catch (InvalidDataException ex) { throw new InvalidDataException($"{Path.GetFileName(path)}: {ex.Message}"); }
+            foreach (var g in sales.GroupBy(s => s.SaleDate))
+                if (!newest.TryGetValue(g.Key, out var had) || saved > had.Saved) newest[g.Key] = (saved, g.ToList());
+        }
+        return newest.Count == 0 ? null
+            : (DateOnly.FromDateTime(newest.Values.Min(v => v.Saved)), newest.OrderBy(n => n.Key).SelectMany(n => n.Value.Sales).ToList());
     }
 
     internal static List<DateOnly> ParseDates(string html, DateOnly asOf) =>

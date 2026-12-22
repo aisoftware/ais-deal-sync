@@ -103,6 +103,44 @@ public class CountyRecordsTests : IDisposable
         Assert.Single(web.Urls);
     }
 
+    [Fact]
+    public async Task A_browser_check_is_named_so_the_person_knows_what_to_do()
+    {
+        var web = new FakeWeb(_ => "Just a moment...", HttpStatusCode.Forbidden, challenge: true);
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => new TaxDeedSales(new HttpClient(web), TimeSpan.Zero).FetchAsync(AsOf, CancellationToken.None));
+        Assert.Contains("browser check", ex.Message);
+    }
+
+    private void SavePage(string name, string html, DateOnly on)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, TaxDeedSales.PagesFolder)).FullName;
+        File.WriteAllText(Path.Combine(folder, name), html);
+        File.SetLastWriteTime(Path.Combine(folder, name), on.ToDateTime(new TimeOnly(9, 0)));
+    }
+
+    [Fact]
+    public void Pages_saved_by_hand_are_read_and_the_newest_copy_of_a_sale_wins()
+    {
+        SavePage("Escambia Tax Sale.html", SalePage, AsOf.AddDays(-3));
+        SavePage("Escambia Tax Sale (1).html", SalePage.Replace("<b></b>", "<b>REDEEMED</b>"), AsOf.AddDays(-1));
+        SavePage("Escambia Tax Sale (2).htm", SalePage.Replace("Feb 3 2027", "Jan 6 2027"), AsOf.AddDays(-2));
+        SavePage("old.html", SalePage.Replace("Feb 3 2027", "Mar 3 2027"), AsOf.AddDays(-20));
+        var saved = TaxDeedSales.ReadSavedPages(_dir, AsOf);
+        Assert.Equal(AsOf.AddDays(-2), saved!.Value.From);            // as fresh as the oldest page used
+        Assert.Equal([new DateOnly(2027, 1, 6), new DateOnly(2027, 2, 3)], saved.Value.Sales.Select(x => x.SaleDate).Distinct().Order());
+        Assert.All(saved.Value.Sales.Where(x => x.SaleDate.Month == 2), x => Assert.Equal("REDEEMED", x.Status));
+    }
+
+    [Fact]
+    public void No_saved_pages_is_not_an_empty_list() => Assert.Null(TaxDeedSales.ReadSavedPages(_dir, AsOf));
+
+    [Fact]
+    public void A_saved_page_that_is_not_a_sale_list_is_named()
+    {
+        SavePage("wrong.html", "<html>hello</html>", AsOf);
+        Assert.Contains("wrong.html", Assert.Throws<InvalidDataException>(() => TaxDeedSales.ReadSavedPages(_dir, AsOf)).Message);
+    }
+
     // ---------------------------------------------------------------- off-market deals
 
     [Fact]
@@ -356,7 +394,7 @@ public class CountyRecordsTests : IDisposable
         await Assert.ThrowsAsync<HttpRequestException>(() => new ParcelMap(new HttpClient(web), _dir).LocateAsync(Escambia, [Id], CancellationToken.None));
     }
 
-    private sealed class FakeWeb(Func<string, string> reply, HttpStatusCode code = HttpStatusCode.OK) : HttpMessageHandler
+    private sealed class FakeWeb(Func<string, string> reply, HttpStatusCode code = HttpStatusCode.OK, bool challenge = false) : HttpMessageHandler
     {
         public List<string> Urls { get; } = [];
         public List<string> Bodies { get; } = [];
@@ -364,7 +402,9 @@ public class CountyRecordsTests : IDisposable
         {
             Urls.Add(req.RequestUri!.ToString());
             if (req.Content is not null) Bodies.Add(WebUtility.UrlDecode(await req.Content.ReadAsStringAsync(ct)));
-            return new HttpResponseMessage(code) { Content = new StringContent(reply(WebUtility.UrlDecode(req.RequestUri.ToString()))) };
+            var res = new HttpResponseMessage(code) { Content = new StringContent(reply(WebUtility.UrlDecode(req.RequestUri.ToString()))) };
+            if (challenge) res.Headers.Add("cf-mitigated", "challenge");
+            return res;
         }
     }
 }

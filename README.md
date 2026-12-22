@@ -84,13 +84,17 @@ listed becomes an off-market deal, placed on the map by the Florida Department o
 
 | Record | Escambia | Santa Rosa |
 |---|---|---|
-| Upcoming tax deed sales | Read weekly from the Clerk's public pages (about 7 pages, 2 seconds apart) | File |
+| Upcoming tax deed sales | Tried weekly on the Clerk's public pages; saved pages when the site asks for a browser check | File |
 | Tax certificates, unpaid accounts | File from the Tax Collector | File from the Tax Collector |
 | Lis pendens, foreclosure sales | File from the Clerk | File from the Clerk |
 
 "File" means: ask the office for it (public records request), save it as CSV in `C:\ais\deal-sync\records\`, and name it
 `{county}-{kind}-{yyyy-MM-dd}.csv`. County is `escambia` or `santa-rosa`; kind is `tax-deed-sales`, `certificates`, `unpaid-taxes`,
 `lis-pendens` or `foreclosure-sales`. Common column names are recognized; a file that isn't gets a warning listing its columns.
+
+**Saved pages.** The Clerk's site can ask for a browser check (Cloudflare), which a program must not answer. Then a person opens
+<https://public.escambiaclerk.com/taxsale/taxsaledates.asp>, opens each upcoming date, and saves it with Ctrl+S in
+`records\clerk-pages\` under any name. The run turns them into the tax deed list. Pages older than 14 days are ignored.
 
 Why files: the terms of the tax portal (Grant Street Group) and of RealAuction bar automated reading. Don't add a scraper for either.
 

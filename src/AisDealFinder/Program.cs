@@ -174,10 +174,24 @@ public static class Program
         {
             var sales = await new TaxDeedSales(web, TimeSpan.FromSeconds(2)).FetchAsync(asOf, ct);
             Console.WriteLine($"Saved {sales.Count} Escambia tax deed files to {TaxDeedSales.Save(recordsDir, asOf, sales)}");
+            return;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException)
         {
-            Console.WriteLine($"WARNING: couldn't read this week's Escambia tax deed sales ({ex.Message}). Using the last saved list if it is under two weeks old.");
+            Console.WriteLine($"Escambia tax deed sales weren't read from the web: {ex.Message.TrimEnd('.')}.");
+        }
+        // The web read failed: use pages a person saved, if there are any.
+        try
+        {
+            if (TaxDeedSales.ReadSavedPages(recordsDir, asOf) is { } pages)
+                Console.WriteLine($"Read {pages.Sales.Count} tax deed files from saved pages, into {TaxDeedSales.Save(recordsDir, pages.From, pages.Sales)}");
+            else
+                Console.WriteLine($"WARNING: no tax deed pages to use. Open {TaxDeedSales.Site}taxsaledates.asp in your browser, open each upcoming date, " +
+                    $"and save it (Ctrl+S) in {Path.Combine(recordsDir, TaxDeedSales.PagesFolder)}. Any list saved in the last 14 days still counts.");
+        }
+        catch (InvalidDataException ex)
+        {
+            Console.WriteLine($"WARNING: saved tax deed pages not used. {ex.Message}");
         }
     }
 

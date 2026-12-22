@@ -154,4 +154,6 @@ archives it to `processed\`, and writes a log to `logs\`.
 
 **Placeholders to calibrate:** the record weights, the two-year rule, the 18-month lis pendens window, moderate repairs for unseen homes.
 
-**Still to prove on real data:** the live clerk page, the match rate, and each county's file layout.
+**Proven live (2026-12-22):** the state parcel map, both counties. The clerk's site answered a program with a browser check, so saved pages are the fallback.
+
+**Still to prove on real data:** a saved clerk page, the match rate, and each county's file layout.
