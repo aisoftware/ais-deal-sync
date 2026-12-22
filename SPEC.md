@@ -156,4 +156,6 @@ archives it to `processed\`, and writes a log to `logs\`.
 
 **Proven live (2026-12-22):** the state parcel map, both counties. The clerk's site answered a program with a browser check, so saved pages are the fallback.
 
-**Still to prove on real data:** a saved clerk page, the match rate, and each county's file layout.
+**Proven on real data (2026-12-22):** six saved clerk pages gave 466 files, 215 open; 164 matched a home, every one was placed on the map, 126 became deals.
+
+**Still to prove on real data:** each county's certificate, lis pendens and foreclosure file layout.

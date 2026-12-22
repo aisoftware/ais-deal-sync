@@ -100,6 +100,7 @@ Why files: the terms of the tax portal (Grant Street Group) and of RealAuction b
 
 - A home is a lead when it has a tax deed sale or application, two or more late tax years, a lis pendens in the last 18 months, or a foreclosure sale ahead.
 - Taxes and judgments are subtracted from the offer. On a homestead, half the assessed value is taken off the tax deed opening bid first, because the law adds it.
+- An off-market value 1.75 times the county's or more is held and flagged. An owner with three or more homes on the list is flagged as one conversation.
 - Lis pendens usually carry names, not parcels. A name counts only when exactly one home owner has it, companies never match, and the deal is flagged and held.
 - Tax deed lists over 14 days old, foreclosure sale lists over 45 and tax files over 120 are ignored. Lis pendens files add up; a release drops its case.
 

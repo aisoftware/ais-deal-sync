@@ -166,6 +166,31 @@ public class CountyRecordsTests : IDisposable
         Assert.True(Validator.Validate(s) is { EnvelopeOk: true, Refused: false, Rejected.Count: 0 });
     }
 
+    [Theory]
+    [InlineData(100000, "hold", true)]       // valued at 1.8 times the county's figure
+    [InlineData(120000, "wholesale", false)] // 1.5 times
+    public void An_off_market_value_far_above_the_countys_is_held(int countyValue, string exit, bool flagged)
+    {
+        var book = Load(Escambia, DeedFile, DeedHeader + $"{Id},{Account},2024,2027-02-03,,8310.50,23 ELM ST,0227-08\n");
+        var d = Assert.Single(Run(book, Roll(Home(Id, Account) with { JustValue = countyValue })).S.Deals);
+        Assert.Equal(exit, d.Exit);
+        Assert.Equal(flagged, d.ComplianceFlags.Any(f => f.Contains("times the county's value", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData(3, true)]
+    [InlineData(2, false)]
+    public void Homes_with_one_owner_say_so(int homes, bool flagged)
+    {
+        var ids = Enumerable.Range(1, homes).Select(i => $"162S30400004{i:D4}").ToList();
+        var book = Load(Escambia, DeedFile, DeedHeader + string.Concat(ids.Select(i => $"{i},,2024,2027-02-03,,8310.50,,F\n")));
+        var roll = Roll(Home(ids[0]));
+        roll.AddRange(ids.Skip(1).Select((i, n) => Home(i, addr: $"{n + 50} ELM ST")));
+        var deals = Run(book, roll, at: ids.ToDictionary(i => i, _ => new GeoPoint(30.43, -87.25))).S.Deals;
+        Assert.Equal(homes, deals.Count);
+        Assert.All(deals, d => Assert.Equal(flagged, d.ComplianceFlags.Any(f => f.Contains($"owns {homes} homes on this list", StringComparison.Ordinal))));
+    }
+
     [Fact]
     public void Homestead_opening_bid_leaves_out_half_the_assessed_value()
     {

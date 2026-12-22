@@ -30,6 +30,11 @@ public static class FinderConstants
     public const int WeightLongDom = 12, WeightPriceCuts = 8, WeightRemarks = 15, WeightAbsentee = 10, WeightNoHomestead = 5;
     public const int MultiSignalBonus = 10;
 
+    /// <summary>Off-market homes have no asking price to check a value against, so the county's own value stands in.</summary>
+    public const decimal SuspectValueToCounty = 1.75m;
+    /// <summary>From this many homes on the list, one owner is one conversation.</summary>
+    public const int SameOwnerHomes = 3;
+
     // County records. One late year is common; two or more, or a sale on the calendar, is pressure.
     public const int MinDelinquentYears = 2;
     public const int WeightTaxDeedSale = 30, WeightTaxDeedApplied = 25, WeightPerDelinquentYear = 8, MaxWeightDelinquentYears = 24;
@@ -238,10 +243,12 @@ public static partial class Finder
             var offer = Offer(valuation.Value.PricePerSqft, parcel.LivingSqft!.Value, tier, record.TaxesOwed + record.Judgment);
             if (offer.Contract <= 0) { report.RecordNoRoom++; continue; }
             var rollDate = parcel.AssessmentYear > 0 ? $"{parcel.AssessmentYear}-01-01" : o.AsOf.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var suspect = parcel.JustValue is > 0 and var county && offer.Arv >= county * FinderConstants.SuspectValueToCounty;
+            string[] suspectFlag = suspect ? [$"Value is {offer.Arv / parcel.JustValue:0.0} times the county's value: check the sales yourself before relying on it"] : [];
             report.OffMarket++;
-            deals.Add(Deal(o, parcel, record, offer, valuation.Value, tier, record.PayoffUnknown ? "hold" : "wholesale", at.Lat, at.Lng, parcel.LivingSqft.Value,
+            deals.Add(Deal(o, parcel, record, offer, valuation.Value, tier, record.PayoffUnknown || suspect ? "hold" : "wholesale", at.Lat, at.Lng, parcel.LivingSqft.Value,
                 parcel.YearBuilt, [.. record.Signals, .. OwnerSignals(parcel, rollDate)], record.Signals.Count,
-                [OffMarketFlag, records.CoverageFlag, .. record.Flags, ConditionFlag], "", o.CountyName + " County", ""));
+                [OffMarketFlag, records.CoverageFlag, .. record.Flags, .. suspectFlag, ConditionFlag], "", o.CountyName + " County", ""));
         }
 
         // One parcel can carry more than one active listing (relisted, or listed twice); keep the strongest.
@@ -256,6 +263,8 @@ public static partial class Finder
             .OrderByDescending(d => d.StackScore).ThenByDescending(d => d.Mao)
             .Take(o.MaxDeals)
             .ToList();
+        foreach (var owner in shortlist.Where(d => d.OwnerName != "Unknown owner").GroupBy(d => d.OwnerName).Where(g => g.Count() >= FinderConstants.SameOwnerHomes))
+            foreach (var d in owner) d.ComplianceFlags.Add($"This owner owns {owner.Count()} homes on this list: make it one conversation");
         report.Shortlisted = shortlist.Count;
 
         return (new Shortlist
